@@ -1,0 +1,12 @@
+{
+    "display_name": "智绘姬·段落生图助手 (st-chatu8 Paragraph Draw)",
+    "loading_order": 20,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "miaomu216",
+    "version": "1.0.0",
+    "homePage": "https://github.com/miaomu216/st-chatu8-paragraph-draw",
+    "auto_update": false
+}
