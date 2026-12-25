@@ -7,6 +7,7 @@ import {
     chat,
     eventSource,
     event_types,
+    getRequestHeaders,
     saveChatConditional,
     saveSettingsDebounced,
 } from '../../../../script.js';
@@ -22,8 +23,11 @@ import {
 } from './core.js';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
+const PLUGIN_VERSION = '1.1.0';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
+const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
+const REPO_RAW_MANIFEST_URL = 'https://raw.githubusercontent.com/miaomu216/st-chatu8-paragraph-draw/main/manifest.json';
 
 const CHATU8_EVENTS = {
     REGEX_TEST_MESSAGE: 'regex-st-chatu8-test-message',
@@ -34,6 +38,7 @@ const CHATU8_EVENTS = {
 
 const DEFAULT_SETTINGS = {
     enabled: true,
+    autoCheckUpdate: true,
     selectionBarEnabled: true,
     messageButtonEnabled: true,
     injectChatu8Bubble: true,
@@ -48,10 +53,26 @@ const DEFAULT_SETTINGS = {
 let activeJob = null;
 let selectionBarEl = null;
 let lastSelectionState = null;
+let isInteractingWithSelectionBar = false;
+let selectionBarTouchResetTimer = null;
 let lastTriggeredMesText = null;
 let bubbleObserver = null;
 let chatObserver = null;
 let selectionDebounceTimer = null;
+
+// 插件在线更新状态缓存
+let isCheckingUpdate = false;
+let isUpdatingPlugin = false;
+let hasNotifiedUpdateThisSession = false;
+const updateState = {
+    checked: false,
+    hasUpdate: false,
+    hasGitRepo: true,
+    isGlobal: false,
+    branch: '',
+    commitHash: '',
+    remoteVersion: '',
+};
 
 // ============================================================================
 // 设置读写
@@ -107,7 +128,289 @@ function isChatu8MobileMode() {
 }
 
 // ============================================================================
-// DOM 辅助
+// 插件内版本检查与一键在线更新
+// ============================================================================
+
+function compareSemver(vA, vB) {
+    const parse = (v) => String(v || '')
+        .replace(/^v/i, '')
+        .trim()
+        .split('.')
+        .map((n) => Number.parseInt(n, 10) || 0);
+    const a = parse(vA);
+    const b = parse(vB);
+    const len = Math.max(a.length, b.length, 3);
+    for (let i = 0; i < len; i++) {
+        const diff = (a[i] || 0) - (b[i] || 0);
+        if (diff > 0) return 1;
+        if (diff < 0) return -1;
+    }
+    return 0;
+}
+
+/**
+ * 探测插件当前安装作用域（local / global），兼容新旧版 SillyTavern
+ */
+async function resolveExtensionInstallScope() {
+    try {
+        const res = await fetch('/api/extensions/discover', {
+            method: 'GET',
+            headers: getRequestHeaders(),
+        });
+        if (res.ok) {
+            const list = await res.json();
+            if (Array.isArray(list)) {
+                const hit = list.find((item) => {
+                    const name = typeof item === 'string' ? item : item?.name;
+                    return name === `third-party/${EXTENSION_NAME}` || String(name || '').endsWith(`/${EXTENSION_NAME}`);
+                });
+                if (hit && typeof hit === 'object' && hit.type) {
+                    return { found: true, isGlobal: hit.type === 'global' };
+                }
+                if (hit) {
+                    return { found: true, isGlobal: false };
+                }
+            }
+        }
+    } catch (err) {
+        console.debug(`[${EXTENSION_NAME}] 探测插件安装目录类型失败，回退默认 local:`, err);
+    }
+    return { found: false, isGlobal: false };
+}
+
+async function fetchRemoteManifestVersion() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+        const res = await fetch(`${REPO_RAW_MANIFEST_URL}?t=${Date.now()}`, {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller.signal,
+        });
+        if (!res.ok) return '';
+        const data = await res.json();
+        return typeof data?.version === 'string' ? data.version.trim() : '';
+    } catch {
+        return '';
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function renderUpdateStatusUI() {
+    const drawerBadge = document.getElementById('chatu8_para_drawer_badge');
+    const verBadge = document.getElementById('chatu8_para_version_badge');
+    const descEl = document.getElementById('chatu8_para_update_desc');
+    const updateBtn = document.getElementById('chatu8_para_do_update');
+
+    const shortHash = updateState.commitHash ? updateState.commitHash.slice(0, 7) : '';
+    const verLabel = `v${PLUGIN_VERSION}`;
+
+    if (drawerBadge) {
+        if (updateState.hasUpdate) {
+            drawerBadge.textContent = updateState.remoteVersion ? `可更新 v${updateState.remoteVersion}` : '有新版本';
+            drawerBadge.classList.add('has-update');
+        } else {
+            drawerBadge.textContent = verLabel;
+            drawerBadge.classList.remove('has-update');
+        }
+    }
+
+    if (verBadge) {
+        verBadge.classList.remove('up-to-date', 'has-update');
+        if (!updateState.checked) {
+            verBadge.textContent = verLabel;
+        } else if (updateState.hasUpdate) {
+            verBadge.textContent = updateState.remoteVersion
+                ? `${verLabel} → v${updateState.remoteVersion}`
+                : `${verLabel} · 有更新`;
+            verBadge.classList.add('has-update');
+        } else {
+            verBadge.textContent = `${verLabel} · 已是最新`;
+            verBadge.classList.add('up-to-date');
+        }
+    }
+
+    if (descEl && updateState.checked) {
+        if (updateState.hasUpdate) {
+            descEl.textContent = updateState.hasGitRepo
+                ? `检测到 GitHub 远端新版本${updateState.remoteVersion ? ` (v${updateState.remoteVersion})` : ''}，点击「一键更新」即可自动拉取并刷新生效。`
+                : `检测到新版本${updateState.remoteVersion ? ` v${updateState.remoteVersion}` : ''}；当前为手动解压安装，请使用酒馆「安装扩展」通过 GitHub 地址重装以启用一键更新。`;
+        } else {
+            const gitMeta = shortHash ? `（${updateState.branch || 'main'} @ ${shortHash}）` : '';
+            descEl.textContent = `当前已是最新版本 ${verLabel}${gitMeta}`;
+        }
+    }
+
+    if (updateBtn) {
+        updateBtn.classList.toggle('highlight', Boolean(updateState.hasUpdate));
+    }
+}
+
+/**
+ * 检查插件是否有远端更新（优先调用酒馆原生 /api/extensions/version，辅以远端 manifest 版本号比对）
+ */
+async function checkPluginUpdate({ silent = false } = {}) {
+    if (isCheckingUpdate || isUpdatingPlugin) return updateState;
+    isCheckingUpdate = true;
+
+    const checkBtn = document.getElementById('chatu8_para_check_update');
+    const checkIcon = checkBtn?.querySelector('i');
+    const descEl = document.getElementById('chatu8_para_update_desc');
+
+    if (checkBtn) checkBtn.disabled = true;
+    if (checkIcon) checkIcon.className = 'fa-solid fa-spinner fa-spin';
+    if (!silent && descEl) descEl.textContent = '正在连接 GitHub 检查最新版本...';
+
+    try {
+        const scope = await resolveExtensionInstallScope();
+        updateState.isGlobal = scope.isGlobal;
+
+        const [gitResSettled, remoteVerSettled] = await Promise.allSettled([
+            fetch('/api/extensions/version', {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({
+                    extensionName: EXTENSION_NAME,
+                    global: scope.isGlobal,
+                }),
+            }).then(async (r) => (r.ok ? r.json() : null)),
+            fetchRemoteManifestVersion(),
+        ]);
+
+        const gitData = gitResSettled.status === 'fulfilled' ? gitResSettled.value : null;
+        const remoteVer = remoteVerSettled.status === 'fulfilled' ? remoteVerSettled.value : '';
+
+        const hasGitRepo = Boolean(gitData && typeof gitData === 'object' && gitData.currentCommitHash);
+        const gitHasUpdate = hasGitRepo && gitData.isUpToDate === false;
+        const manifestHasUpdate = Boolean(remoteVer && compareSemver(remoteVer, PLUGIN_VERSION) > 0);
+
+        if (!hasGitRepo && !remoteVer) {
+            if (!silent) {
+                toastr.warning('无法获取远端版本信息，请检查酒馆网络或 Git 环境。', '智绘姬·段落生图助手');
+                if (descEl) descEl.textContent = '检查更新失败：未能连接至远端仓库，您仍可尝试点击「一键更新」。';
+            }
+            return updateState;
+        }
+
+        updateState.checked = true;
+        updateState.hasGitRepo = hasGitRepo;
+        updateState.branch = gitData?.currentBranchName || '';
+        updateState.commitHash = gitData?.currentCommitHash || '';
+        updateState.remoteVersion = remoteVer;
+        updateState.hasUpdate = gitHasUpdate || manifestHasUpdate;
+
+        renderUpdateStatusUI();
+
+        if (updateState.hasUpdate) {
+            if (!silent || !hasNotifiedUpdateThisSession) {
+                hasNotifiedUpdateThisSession = true;
+                const verHint = remoteVer ? ` v${remoteVer}` : '';
+                toastr.info(
+                    `发现新版本${verHint}！可在扩展设置或选段弹窗顶部点击「一键更新」。`,
+                    '🎨 智绘姬·段落生图助手',
+                    { timeOut: 6500 },
+                );
+            }
+        } else if (!silent) {
+            toastr.success(`当前已是最新版本 (v${PLUGIN_VERSION})`, '智绘姬·段落生图助手');
+        }
+    } catch (err) {
+        console.warn(`[${EXTENSION_NAME}] 检查更新异常:`, err);
+        if (!silent) {
+            toastr.error('检查更新时发生异常，请查看控制台日志。', '智绘姬·段落生图助手');
+        }
+    } finally {
+        isCheckingUpdate = false;
+        if (checkBtn) checkBtn.disabled = false;
+        if (checkIcon) checkIcon.className = 'fa-solid fa-magnifying-glass';
+    }
+
+    return updateState;
+}
+
+/**
+ * 调用酒馆官方 /api/extensions/update 接口一键拉取最新代码并刷新生效
+ */
+async function performPluginUpdate(triggerBtn = null) {
+    if (isUpdatingPlugin) return;
+    isUpdatingPlugin = true;
+
+    const settingsUpdateBtn = document.getElementById('chatu8_para_do_update');
+    const settingsCheckBtn = document.getElementById('chatu8_para_check_update');
+    const settingsUpdateIcon = settingsUpdateBtn?.querySelector('i');
+    const origTriggerText = triggerBtn?.textContent || '';
+
+    if (settingsUpdateBtn) settingsUpdateBtn.disabled = true;
+    if (settingsCheckBtn) settingsCheckBtn.disabled = true;
+    if (settingsUpdateIcon) settingsUpdateIcon.className = 'fa-solid fa-spinner fa-spin';
+    if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = '更新中...';
+    }
+
+    try {
+        const scope = await resolveExtensionInstallScope();
+        const response = await fetch('/api/extensions/update', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                extensionName: EXTENSION_NAME,
+                global: scope.isGlobal,
+            }),
+        });
+
+        if (!response.ok) {
+            const errText = (await response.text().catch(() => '')).trim();
+            if (response.status === 403) {
+                toastr.error('该插件安装在全局目录 (global)，当前酒馆账号无管理员更新权限。', '智绘姬·段落生图助手');
+            } else {
+                toastr.warning(
+                    `在线拉取失败${errText ? `（${errText}）` : ''}。若最初是手动解压 ZIP 安装，请改用酒馆「安装扩展」填入 ${REPO_HOMEPAGE_URL} 安装。`,
+                    '智绘姬·段落生图助手',
+                    { timeOut: 8000 },
+                );
+            }
+            return;
+        }
+
+        const data = await response.json();
+        if (data?.isUpToDate) {
+            updateState.checked = true;
+            updateState.hasUpdate = false;
+            if (data.shortCommitHash) {
+                updateState.commitHash = data.shortCommitHash;
+            }
+            renderUpdateStatusUI();
+            toastr.success('当前插件已是最新版本，无需更新。', '智绘姬·段落生图助手');
+            return;
+        }
+
+        const hashInfo = data?.shortCommitHash ? ` (${data.shortCommitHash})` : '';
+        toastr.success(`更新成功${hashInfo}！即将自动刷新页面以应用新版本...`, '🎨 智绘姬·段落生图助手');
+        if (triggerBtn) {
+            triggerBtn.textContent = '已更新，刷新中...';
+        }
+        setTimeout(() => {
+            location.reload();
+        }, 1200);
+    } catch (err) {
+        console.error(`[${EXTENSION_NAME}] 执行在线更新失败:`, err);
+        toastr.error('请求酒馆更新接口失败，请检查网络连接或服务端日志。', '智绘姬·段落生图助手');
+    } finally {
+        isUpdatingPlugin = false;
+        if (settingsUpdateBtn) settingsUpdateBtn.disabled = false;
+        if (settingsCheckBtn) settingsCheckBtn.disabled = false;
+        if (settingsUpdateIcon) settingsUpdateIcon.className = 'fa-solid fa-cloud-arrow-down';
+        if (triggerBtn && triggerBtn.textContent === '更新中...') {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = origTriggerText;
+        }
+    }
+}
+
+// ============================================================================
+// DOM & 可视视口辅助
 // ============================================================================
 
 function getMesInfoFromElement(el) {
@@ -148,6 +451,79 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+function getVisualViewportMetrics() {
+    const vv = window.visualViewport;
+    if (vv) {
+        return {
+            left: vv.offsetLeft,
+            top: vv.offsetTop,
+            width: vv.width,
+            height: vv.height,
+        };
+    }
+    return {
+        left: 0,
+        top: 0,
+        width: window.innerWidth,
+        height: window.innerHeight,
+    };
+}
+
+/**
+ * 将 fixed 元素按真实可视视口坐标对齐（抵消 SillyTavern html transform/perspective 包含块偏移与移动端软键盘位移）
+ */
+function alignFixedElementToClientPos(el, targetLeft, targetTop) {
+    el.style.left = `${Math.round(targetLeft)}px`;
+    el.style.top = `${Math.round(targetTop)}px`;
+
+    const actual = el.getBoundingClientRect();
+    const dx = targetLeft - actual.left;
+    const dy = targetTop - actual.top;
+    if (Math.abs(dx) > 0.5) {
+        el.style.left = `${Math.round(targetLeft + dx)}px`;
+    }
+    if (Math.abs(dy) > 0.5) {
+        el.style.top = `${Math.round(targetTop + dy)}px`;
+    }
+}
+
+/**
+ * 持续将弹窗遮罩同步到当前 visualViewport，解决移动端顶栏裁切与软键盘弹出遮挡
+ */
+function bindOverlayVisualViewport(overlay) {
+    let rafId = 0;
+    const sync = () => {
+        rafId = 0;
+        if (!document.body.contains(overlay)) return;
+
+        const vp = getVisualViewportMetrics();
+        overlay.style.width = `${Math.round(vp.width)}px`;
+        overlay.style.height = `${Math.round(vp.height)}px`;
+        overlay.style.setProperty('--st-para-vh', `${Math.round(vp.height)}px`);
+        alignFixedElementToClientPos(overlay, vp.left, vp.top);
+    };
+
+    const scheduleSync = () => {
+        if (!rafId) {
+            rafId = requestAnimationFrame(sync);
+        }
+    };
+
+    sync();
+    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('orientationchange', scheduleSync);
+    window.visualViewport?.addEventListener('resize', scheduleSync);
+    window.visualViewport?.addEventListener('scroll', scheduleSync);
+
+    return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', scheduleSync);
+        window.removeEventListener('orientationchange', scheduleSync);
+        window.visualViewport?.removeEventListener('resize', scheduleSync);
+        window.visualViewport?.removeEventListener('scroll', scheduleSync);
+    };
 }
 
 // ============================================================================
@@ -600,17 +976,42 @@ function ensureSelectionBar() {
         </button>
     `;
 
-    // 防止点击浮窗时导致选区提前丢失
+    // 桌面鼠标防止点击浮窗时导致选区提前丢失
     bar.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
     });
+
+    // 移动端触摸保护：不调用 preventDefault 以保留合成 click，同时冻结 selectionchange 引起的浮窗清理
+    bar.addEventListener('touchstart', () => {
+        if (selectionBarTouchResetTimer) {
+            clearTimeout(selectionBarTouchResetTimer);
+        }
+        isInteractingWithSelectionBar = true;
+    }, { passive: true });
+
+    const releaseTouchGuard = () => {
+        if (selectionBarTouchResetTimer) {
+            clearTimeout(selectionBarTouchResetTimer);
+        }
+        selectionBarTouchResetTimer = setTimeout(() => {
+            isInteractingWithSelectionBar = false;
+        }, 320);
+    };
+    bar.addEventListener('touchend', releaseTouchGuard, { passive: true });
+    bar.addEventListener('touchcancel', releaseTouchGuard, { passive: true });
 
     bar.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-action]');
         if (!btn || !lastSelectionState) return;
         e.preventDefault();
         e.stopPropagation();
+
+        isInteractingWithSelectionBar = false;
+        if (selectionBarTouchResetTimer) {
+            clearTimeout(selectionBarTouchResetTimer);
+            selectionBarTouchResetTimer = null;
+        }
 
         const snapshot = { ...lastSelectionState };
         hideSelectionBar();
@@ -641,6 +1042,7 @@ function ensureSelectionBar() {
 }
 
 function hideSelectionBar() {
+    isInteractingWithSelectionBar = false;
     if (selectionBarEl) {
         selectionBarEl.classList.remove('visible');
     }
@@ -648,6 +1050,10 @@ function hideSelectionBar() {
 }
 
 function updateSelectionBar() {
+    if (isInteractingWithSelectionBar) {
+        return;
+    }
+
     const settings = getSettings();
     if (!settings.enabled || !settings.selectionBarEnabled) {
         hideSelectionBar();
@@ -706,22 +1112,29 @@ function updateSelectionBar() {
 
     bar.classList.add('visible');
 
-    // 先粗定位再测量宽度，保证不超出屏幕边缘
+    // 基于可视视口定位，移动端优先放在选区下方以避开系统自带「复制/全选」菜单
     const barRect = bar.getBoundingClientRect();
-    const margin = 10;
+    const vp = getVisualViewportMetrics();
+    const minX = vp.left + 10;
+    const maxX = vp.left + vp.width - barRect.width - 10;
+    const minY = vp.top + 10;
+    const maxY = vp.top + vp.height - barRect.height - 10;
+
     let left = rect.left + rect.width / 2 - barRect.width / 2;
-    let top = rect.top - barRect.height - 10;
+    let top = isChatu8MobileMode()
+        ? rect.bottom + 12
+        : rect.top - barRect.height - 10;
 
-    if (top < margin) {
+    if (!isChatu8MobileMode() && top < minY) {
         top = rect.bottom + 10;
+    } else if (isChatu8MobileMode() && top > maxY) {
+        top = rect.top - barRect.height - 12;
     }
-    if (top + barRect.height > window.innerHeight - margin) {
-        top = Math.max(margin, window.innerHeight - barRect.height - margin);
-    }
-    left = Math.max(margin, Math.min(window.innerWidth - barRect.width - margin, left));
 
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(top)}px`;
+    top = Math.max(minY, Math.min(maxY, top));
+    left = Math.max(minX, Math.min(Math.max(minX, maxX), left));
+
+    alignFixedElementToClientPos(bar, left, top);
 }
 
 function scheduleSelectionBarUpdate() {
@@ -745,6 +1158,7 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
     const { name: regexProfileName, profile: regexProfile } = getActiveChatu8RegexProfile();
     const paragraphs = parseMessageParagraphs(rawMes, extraImages, regexProfile);
 
+    const isMobile = isChatu8MobileMode();
     const isCustomQuoteMode = Boolean(preselectedText && preselectedText.trim());
     const selectedIndices = new Set();
 
@@ -759,13 +1173,20 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
         ? `第 #${mesId} 楼 · 已划选片段`
         : `第 #${mesId} 楼 · 共识别 ${paragraphs.length} 个自然段${regexBadge}`;
 
+    const modalUpdateBtnHtml = updateState.hasUpdate
+        ? `<button type="button" class="st-chatu8-para-modal-update-btn" data-role="modal-update-plugin" title="检测到插件新版本，点击一键拉取更新并刷新">⬆️ 更新${updateState.remoteVersion ? ` v${escapeHtml(updateState.remoteVersion)}` : '新版'}</button>`
+        : '';
+
     modal.innerHTML = `
         <div class="st-chatu8-para-modal-header">
             <div class="st-chatu8-para-modal-title">
                 <span>🎨 智绘姬·选定段落生图</span>
                 <span class="st-chatu8-para-modal-subtitle">${escapeHtml(subtitleText)}</span>
             </div>
-            <button type="button" class="st-chatu8-para-close-btn" title="关闭">&times;</button>
+            <div class="st-chatu8-para-modal-header-actions">
+                ${modalUpdateBtnHtml}
+                <button type="button" class="st-chatu8-para-close-btn" title="关闭">&times;</button>
+            </div>
         </div>
         <div class="st-chatu8-para-modal-body">
             ${isCustomQuoteMode ? `
@@ -795,24 +1216,29 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
                 ></textarea>
             </div>
 
-            <div class="st-chatu8-para-options-grid">
-                <label class="st-chatu8-para-option">
-                    <input type="checkbox" data-opt="keepExistingImages" ${settings.keepExistingImages ? 'checked' : ''} />
-                    <span>保留本楼层已有图片</span>
-                </label>
-                <label class="st-chatu8-para-option">
-                    <input type="checkbox" data-opt="useFullContext" ${settings.useFullContext ? 'checked' : ''} />
-                    <span>携带完整楼层作语境参考</span>
-                </label>
-                <label class="st-chatu8-para-option">
-                    <input type="checkbox" data-opt="singleImageOnly" ${settings.singleImageOnly ? 'checked' : ''} />
-                    <span>强制单图（仅生成 1 张）</span>
-                </label>
-                <label class="st-chatu8-para-option">
-                    <input type="checkbox" data-opt="lockAnchor" ${settings.lockAnchor ? 'checked' : ''} />
-                    <span>精准插在所选段落末尾</span>
-                </label>
-            </div>
+            <details class="st-chatu8-para-options-fold" ${isMobile ? '' : 'open'}>
+                <summary class="st-chatu8-para-options-summary">
+                    <span data-role="opts-summary-text">⚙️ 生图策略选项</span>
+                </summary>
+                <div class="st-chatu8-para-options-grid">
+                    <label class="st-chatu8-para-option">
+                        <input type="checkbox" data-opt="keepExistingImages" ${settings.keepExistingImages ? 'checked' : ''} />
+                        <span>保留本楼层已有图片</span>
+                    </label>
+                    <label class="st-chatu8-para-option">
+                        <input type="checkbox" data-opt="useFullContext" ${settings.useFullContext ? 'checked' : ''} />
+                        <span>携带完整楼层作语境参考</span>
+                    </label>
+                    <label class="st-chatu8-para-option">
+                        <input type="checkbox" data-opt="singleImageOnly" ${settings.singleImageOnly ? 'checked' : ''} />
+                        <span>强制单图（仅生成 1 张）</span>
+                    </label>
+                    <label class="st-chatu8-para-option">
+                        <input type="checkbox" data-opt="lockAnchor" ${settings.lockAnchor ? 'checked' : ''} />
+                        <span>精准插在所选段落末尾</span>
+                    </label>
+                </div>
+            </details>
         </div>
         <div class="st-chatu8-para-modal-footer">
             <div class="st-chatu8-para-footer-status"></div>
@@ -828,14 +1254,18 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
 
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
+    const unbindViewport = bindOverlayVisualViewport(overlay);
 
     const statusEl = modal.querySelector('.st-chatu8-para-footer-status');
     const submitBtn = modal.querySelector('.st-chatu8-para-btn.primary');
     const cancelBtn = modal.querySelector('.st-chatu8-para-btn.cancel');
     const closeBtn = modal.querySelector('.st-chatu8-para-close-btn');
+    const modalUpdateBtn = modal.querySelector('[data-role="modal-update-plugin"]');
     const demandInput = modal.querySelector('#st-chatu8-para-demand-input');
+    const optsSummaryText = modal.querySelector('[data-role="opts-summary-text"]');
 
     const closeModal = () => {
+        unbindViewport();
         document.removeEventListener('keydown', onKeyDown);
         overlay.remove();
     };
@@ -852,6 +1282,24 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
     });
     cancelBtn.addEventListener('click', closeModal);
     closeBtn.addEventListener('click', closeModal);
+    modalUpdateBtn?.addEventListener('click', () => {
+        performPluginUpdate(modalUpdateBtn);
+    });
+
+    // 移动端软键盘弹出后确保需求输入框滚动进可视区域
+    demandInput?.addEventListener('focus', () => {
+        if (!isMobile) return;
+        setTimeout(() => {
+            demandInput.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }, 220);
+    });
+
+    const updateOptsSummary = () => {
+        if (!optsSummaryText) return;
+        const inputs = [...modal.querySelectorAll('input[data-opt]')];
+        const enabledCount = inputs.filter((el) => el.checked).length;
+        optsSummaryText.textContent = `⚙️ 生图策略选项（已启用 ${enabledCount}/${inputs.length} 项）`;
+    };
 
     // 记忆选项勾选变化
     modal.querySelectorAll('input[data-opt]').forEach((input) => {
@@ -860,8 +1308,10 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
             settings[key] = input.checked;
             saveSettingsDebounced();
             syncSettingsUI();
+            updateOptsSummary();
         });
     });
+    updateOptsSummary();
 
     const updateStatus = () => {
         if (isCustomQuoteMode) {
@@ -960,7 +1410,7 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
     });
 
     setTimeout(() => {
-        if (isCustomQuoteMode) demandInput?.focus();
+        if (isCustomQuoteMode && !isMobile) demandInput?.focus();
     }, 50);
 }
 
@@ -1131,6 +1581,7 @@ function syncSettingsUI() {
         }
     };
     bindVal('chatu8_para_enabled', s.enabled);
+    bindVal('chatu8_para_auto_check_update', s.autoCheckUpdate);
     bindVal('chatu8_para_selection_bar', s.selectionBarEnabled);
     bindVal('chatu8_para_mes_button', s.messageButtonEnabled);
     bindVal('chatu8_para_inject_bubble', s.injectChatu8Bubble);
@@ -1142,9 +1593,23 @@ function syncSettingsUI() {
     bindVal('chatu8_para_prompt_template', s.promptTemplate);
 }
 
+async function loadSettingsTemplateHtml() {
+    try {
+        const url = new URL('./settings.html', import.meta.url);
+        url.searchParams.set('v', PLUGIN_VERSION);
+        const res = await fetch(url.toString(), { cache: 'no-cache' });
+        if (res.ok) {
+            return await res.text();
+        }
+    } catch {
+        // 回退至相对目录请求
+    }
+    return await $.get(`${EXTENSION_FOLDER}/settings.html?v=${PLUGIN_VERSION}`);
+}
+
 async function initSettingsUI() {
     try {
-        const html = await $.get(`${EXTENSION_FOLDER}/settings.html`);
+        const html = await loadSettingsTemplateHtml();
         $('#extensions_settings2').append(html);
     } catch (err) {
         console.error(`[${EXTENSION_NAME}] 加载设置面板失败:`, err);
@@ -1153,6 +1618,7 @@ async function initSettingsUI() {
 
     const s = getSettings();
     syncSettingsUI();
+    renderUpdateStatusUI();
 
     const bindCheckbox = (id, key, onChange) => {
         const el = document.getElementById(id);
@@ -1168,6 +1634,7 @@ async function initSettingsUI() {
         injectMessageButtons();
         if (!s.enabled) hideSelectionBar();
     });
+    bindCheckbox('chatu8_para_auto_check_update', 'autoCheckUpdate');
     bindCheckbox('chatu8_para_selection_bar', 'selectionBarEnabled', () => {
         if (!s.selectionBarEnabled) hideSelectionBar();
     });
@@ -1178,6 +1645,13 @@ async function initSettingsUI() {
     bindCheckbox('chatu8_para_full_context', 'useFullContext');
     bindCheckbox('chatu8_para_single_image', 'singleImageOnly');
     bindCheckbox('chatu8_para_lock_anchor', 'lockAnchor');
+
+    document.getElementById('chatu8_para_check_update')?.addEventListener('click', () => {
+        checkPluginUpdate({ silent: false });
+    });
+    document.getElementById('chatu8_para_do_update')?.addEventListener('click', () => {
+        performPluginUpdate();
+    });
 
     const tplInput = document.getElementById('chatu8_para_prompt_template');
     if (tplInput) {
@@ -1203,8 +1677,14 @@ async function initSettingsUI() {
 // ============================================================================
 
 jQuery(async () => {
-    getSettings();
+    const s = getSettings();
     await initSettingsUI();
     startObservers();
-    console.log(`[${EXTENSION_NAME}] 智绘姬·段落生图助手已加载`);
+    console.log(`[${EXTENSION_NAME}] 智绘姬·段落生图助手 v${PLUGIN_VERSION} 已加载`);
+
+    if (s.autoCheckUpdate) {
+        setTimeout(() => {
+            checkPluginUpdate({ silent: true });
+        }, 3500);
+    }
 });

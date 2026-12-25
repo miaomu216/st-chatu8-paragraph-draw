@@ -1,13 +1,45 @@
 <div id="st-chatu8-para-settings" class="st-chatu8-para-settings">
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>🎨 智绘姬·段落生图助手</b>
+            <b class="st-chatu8-para-drawer-title">
+                <span>🎨 智绘姬·段落生图助手</span>
+                <span id="chatu8_para_drawer_badge" class="st-chatu8-para-ver-pill">v1.1.0</span>
+            </b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
             <div class="st-chatu8-para-setting-note">
                 无侵入式辅助插件：复用 <b>st-chatu8 (智绘姬)</b> 的世界书、角色参考、LLM 预设与生图后端，新增「划词选段生图」与「段落选择器生图」功能。
             </div>
+
+            <div class="st-chatu8-para-update-card">
+                <div class="st-chatu8-para-update-info">
+                    <div class="st-chatu8-para-update-head">
+                        <span class="st-chatu8-para-update-label">版本与在线更新</span>
+                        <span id="chatu8_para_version_badge" class="st-chatu8-para-status-tag">v1.1.0</span>
+                    </div>
+                    <div id="chatu8_para_update_desc" class="st-chatu8-para-update-desc">
+                        支持在插件内直接拉取 GitHub 最新版本并刷新生效
+                    </div>
+                </div>
+                <div class="st-chatu8-para-update-actions">
+                    <button id="chatu8_para_check_update" type="button" class="menu_button menu_button_icon">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <span>检查更新</span>
+                    </button>
+                    <button id="chatu8_para_do_update" type="button" class="menu_button menu_button_icon st-chatu8-para-update-primary">
+                        <i class="fa-solid fa-cloud-arrow-down"></i>
+                        <span>一键更新</span>
+                    </button>
+                </div>
+            </div>
+
+            <label class="checkbox_label" for="chatu8_para_auto_check_update">
+                <input id="chatu8_para_auto_check_update" type="checkbox" />
+                <span>启动酒馆时自动检查插件更新（有新版时提示）</span>
+            </label>
+
+            <hr class="sysHR" />
 
             <label class="checkbox_label" for="chatu8_para_enabled">
                 <input id="chatu8_para_enabled" type="checkbox" />
