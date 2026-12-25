@@ -1,0 +1,750 @@
+/* ============================================================================
+ * 智绘姬·段落生图助手 (st-chatu8-paragraph-draw) 样式
+ * ============================================================================ */
+
+/* 静默触发智绘姬原生双击弹窗时隐藏闪烁 */
+body.st-chatu8-para-silent-trigger .st-chatu8-click-trigger-overlay,
+body.st-chatu8-para-silent-trigger .st-chatu8-click-trigger-bubble {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+    transition: none !important;
+}
+
+/* 设置抽屉标题与版本徽标 */
+.st-chatu8-para-drawer-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.st-chatu8-para-ver-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.1);
+    color: inherit;
+    opacity: 0.85;
+}
+
+.st-chatu8-para-ver-pill.has-update {
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    color: #fff;
+    opacity: 1;
+}
+
+/* 设置抽屉内小样式 */
+.st-chatu8-para-settings .st-chatu8-para-setting-note {
+    font-size: 0.85em;
+    opacity: 0.85;
+    line-height: 1.5;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(128, 128, 128, 0.12);
+    border-left: 3px solid var(--SmartThemeQuoteColor, #7aa2f7);
+}
+
+/* 插件内在线更新卡片 */
+.st-chatu8-para-update-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    background: rgba(139, 92, 246, 0.08);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(139, 92, 246, 0.25));
+}
+
+.st-chatu8-para-update-info {
+    flex: 1 1 180px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.st-chatu8-para-update-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.st-chatu8-para-update-label {
+    font-weight: 600;
+    font-size: 0.9em;
+}
+
+.st-chatu8-para-status-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.st-chatu8-para-status-tag.up-to-date {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border-color: rgba(16, 185, 129, 0.35);
+}
+
+.st-chatu8-para-status-tag.has-update {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.45);
+}
+
+.st-chatu8-para-update-desc {
+    font-size: 0.8em;
+    opacity: 0.78;
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+.st-chatu8-para-update-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.st-chatu8-para-update-actions .menu_button {
+    margin: 0;
+    white-space: nowrap;
+}
+
+.st-chatu8-para-update-primary.highlight {
+    background: linear-gradient(135deg, #6366f1, #8b5cf6) !important;
+    color: #fff !important;
+    border-color: transparent !important;
+}
+
+.st-chatu8-para-settings .st-chatu8-para-section-title {
+    font-weight: 600;
+    font-size: 0.92em;
+    margin: 6px 0;
+    opacity: 0.9;
+}
+
+.st-chatu8-para-settings .st-chatu8-para-field {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.st-chatu8-para-settings .st-chatu8-para-field label {
+    font-size: 0.85em;
+    opacity: 0.9;
+}
+
+.st-chatu8-para-settings .st-chatu8-para-field-actions {
+    display: flex;
+    justify-content: flex-end;
+}
+
+/* 消息操作栏按钮 */
+.mes_button.st-chatu8-para-mes-btn {
+    opacity: 0.78;
+    touch-action: manipulation;
+    transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.mes_button.st-chatu8-para-mes-btn:hover {
+    opacity: 1;
+    color: var(--SmartThemeQuoteColor, #7aa2f7);
+    transform: scale(1.08);
+}
+
+/* 划词选段浮窗工具条 */
+#st-chatu8-para-selection-bar {
+    position: fixed;
+    z-index: 2147483000;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 999px;
+    background: var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.94));
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    animation: stChatu8ParaPopIn 0.14s ease-out;
+}
+
+#st-chatu8-para-selection-bar.visible {
+    display: inline-flex;
+}
+
+@keyframes stChatu8ParaPopIn {
+    from {
+        opacity: 0;
+        transform: translateY(4px) scale(0.96);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.st-chatu8-para-sel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border: none;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+    color: #fff;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    touch-action: manipulation;
+    transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.st-chatu8-para-sel-btn:hover {
+    filter: brightness(1.12);
+    transform: translateY(-1px);
+}
+
+.st-chatu8-para-sel-btn:active {
+    transform: translateY(0);
+}
+
+.st-chatu8-para-sel-btn.secondary {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--SmartThemeBodyColor, #e5e7eb);
+}
+
+.st-chatu8-para-sel-btn.secondary:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+/* 段落选择器弹窗遮罩 */
+.st-chatu8-para-modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    /* 显式使用视口单位，防止 ST 宿主 html transform/perspective 导致 inset:0 高度塌缩为 0 */
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 2147483100;
+    background: rgba(0, 0, 0, 0.58);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    box-sizing: border-box;
+    overscroll-behavior: contain;
+    animation: stChatu8ParaFadeIn 0.15s ease-out;
+}
+
+@keyframes stChatu8ParaFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+.st-chatu8-para-modal {
+    width: min(680px, 100%);
+    max-height: min(86vh, 780px);
+    max-height: min(calc(var(--st-para-vh, 100dvh) - 32px), 780px);
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    background: var(--SmartThemeBlurTintColor, #1c1e26);
+    color: var(--SmartThemeBodyColor, #e5e7eb);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+}
+
+.st-chatu8-para-modal-header {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    gap: 10px;
+}
+
+.st-chatu8-para-modal-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    font-size: 15px;
+    font-weight: 700;
+    min-width: 0;
+}
+
+.st-chatu8-para-modal-subtitle {
+    font-size: 12px;
+    font-weight: 400;
+    opacity: 0.7;
+}
+
+.st-chatu8-para-modal-header-actions {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.st-chatu8-para-modal-update-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    cursor: pointer;
+    white-space: nowrap;
+    touch-action: manipulation;
+    transition: filter 0.15s ease;
+}
+
+.st-chatu8-para-modal-update-btn:hover:not(:disabled) {
+    filter: brightness(1.1);
+}
+
+.st-chatu8-para-modal-update-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.st-chatu8-para-close-btn {
+    flex-shrink: 0;
+    background: transparent;
+    border: none;
+    color: inherit;
+    opacity: 0.75;
+    cursor: pointer;
+    font-size: 20px;
+    line-height: 1;
+    min-width: 34px;
+    min-height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    touch-action: manipulation;
+    transition: opacity 0.15s, background 0.15s;
+}
+
+.st-chatu8-para-close-btn:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.st-chatu8-para-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.st-chatu8-para-hint-row {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    opacity: 0.85;
+}
+
+.st-chatu8-para-quick-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.st-chatu8-para-mini-btn {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 0.15s;
+}
+
+.st-chatu8-para-mini-btn:hover {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+/* 段落列表：flex-shrink:0 防止被下方表单挤压成单行细缝 */
+.st-chatu8-para-list {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 320px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+}
+
+.st-chatu8-para-item {
+    flex-shrink: 0;
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    background: rgba(255, 255, 255, 0.035);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    text-align: left;
+    line-height: 1.55;
+    font-size: 13.5px;
+    color: inherit;
+}
+
+.st-chatu8-para-item:hover {
+    border-color: rgba(139, 92, 246, 0.55);
+    background: rgba(139, 92, 246, 0.08);
+}
+
+.st-chatu8-para-item.selected {
+    border-color: #8b5cf6;
+    background: rgba(139, 92, 246, 0.18);
+    box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.35);
+}
+
+.st-chatu8-para-index {
+    flex-shrink: 0;
+    min-width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    opacity: 0.85;
+    margin-top: 1px;
+}
+
+.st-chatu8-para-item.selected .st-chatu8-para-index {
+    background: #8b5cf6;
+    color: #fff;
+    opacity: 1;
+}
+
+.st-chatu8-para-text-wrap {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.st-chatu8-para-text {
+    white-space: pre-wrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.st-chatu8-para-item.selected .st-chatu8-para-text {
+    -webkit-line-clamp: unset;
+}
+
+.st-chatu8-para-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+/* 自定义选区预览块（划词进入加需求模式时） */
+.st-chatu8-para-custom-quote {
+    flex-shrink: 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border-left: 3px solid #8b5cf6;
+    background: rgba(139, 92, 246, 0.1);
+    font-size: 13.5px;
+    line-height: 1.55;
+    max-height: 180px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* 需求输入区 */
+.st-chatu8-para-demand-box {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.st-chatu8-para-demand-box label {
+    font-size: 12.5px;
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+.st-chatu8-para-demand-input {
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: rgba(0, 0, 0, 0.22);
+    color: inherit;
+    padding: 8px 10px;
+    font-size: 13px;
+    resize: vertical;
+    min-height: 54px;
+    font-family: inherit;
+}
+
+.st-chatu8-para-demand-input:focus {
+    outline: none;
+    border-color: #8b5cf6;
+}
+
+/* 可折叠策略选项组（桌面端默认展开，移动端默认收起） */
+.st-chatu8-para-options-fold {
+    flex-shrink: 0;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.08));
+    overflow: hidden;
+}
+
+.st-chatu8-para-options-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    opacity: 0.88;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+}
+
+.st-chatu8-para-options-summary::-webkit-details-marker {
+    display: none;
+}
+
+.st-chatu8-para-options-summary::after {
+    content: '▾';
+    font-size: 12px;
+    opacity: 0.7;
+    transition: transform 0.15s ease;
+}
+
+.st-chatu8-para-options-fold:not([open]) .st-chatu8-para-options-summary::after {
+    transform: rotate(-90deg);
+}
+
+.st-chatu8-para-options-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 4px 12px 10px;
+}
+
+.st-chatu8-para-option {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    cursor: pointer;
+    user-select: none;
+    min-height: 26px;
+    touch-action: manipulation;
+}
+
+.st-chatu8-para-option input {
+    margin: 0;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    accent-color: #8b5cf6;
+}
+
+/* 弹窗底部 */
+.st-chatu8-para-modal-footer {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+}
+
+.st-chatu8-para-footer-status {
+    font-size: 12px;
+    opacity: 0.78;
+    min-width: 0;
+}
+
+.st-chatu8-para-footer-btns {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.st-chatu8-para-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: filter 0.15s, background 0.15s, opacity 0.15s;
+}
+
+.st-chatu8-para-btn.cancel {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    color: inherit;
+}
+
+.st-chatu8-para-btn.cancel:hover {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+.st-chatu8-para-btn.primary {
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    color: #fff;
+}
+
+.st-chatu8-para-btn.primary:hover:not(:disabled) {
+    filter: brightness(1.1);
+}
+
+.st-chatu8-para-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+/* 移动端底部抽屉式适配 */
+@media (max-width: 600px) {
+    .st-chatu8-para-sel-btn {
+        padding: 7px 12px;
+        font-size: 13px;
+    }
+
+    .st-chatu8-para-modal-overlay {
+        align-items: flex-end;
+        padding: 8px 0 0;
+    }
+
+    .st-chatu8-para-modal {
+        width: 100%;
+        max-height: 92vh;
+        max-height: calc(var(--st-para-vh, 100dvh) - 10px);
+        border-radius: 16px 16px 0 0;
+        border-left: none;
+        border-right: none;
+        border-bottom: none;
+    }
+
+    .st-chatu8-para-modal-header {
+        padding: 12px 14px;
+    }
+
+    .st-chatu8-para-modal-title {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+    }
+
+    .st-chatu8-para-modal-body {
+        padding: 10px 14px;
+        gap: 10px;
+    }
+
+    /* 手机端按真实可视视口分配 48% 高度给选段列表，短楼层自适应、长楼层可显示 4~6 段 */
+    .st-chatu8-para-list {
+        max-height: 48vh;
+        max-height: calc(var(--st-para-vh, 100dvh) * 0.48);
+    }
+
+    .st-chatu8-para-item {
+        padding: 11px 12px;
+        font-size: 14px;
+    }
+
+    /* 16px 字号避免 iOS Safari / WebView 聚焦输入框时触发页面自动放大 */
+    .st-chatu8-para-demand-input {
+        font-size: 16px;
+        min-height: 44px;
+        padding: 7px 10px;
+    }
+
+    .st-chatu8-para-options-grid {
+        grid-template-columns: 1fr;
+        gap: 6px;
+    }
+
+    /* 底部保持紧凑单行并避让全面屏底部手势安全区 */
+    .st-chatu8-para-modal-footer {
+        flex-direction: row;
+        align-items: center;
+        padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .st-chatu8-para-btn {
+        padding: 9px 14px;
+    }
+}

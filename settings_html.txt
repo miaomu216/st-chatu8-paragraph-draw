@@ -1,0 +1,104 @@
+<div id="st-chatu8-para-settings" class="st-chatu8-para-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b class="st-chatu8-para-drawer-title">
+                <span>🎨 智绘姬·段落生图助手</span>
+                <span id="chatu8_para_drawer_badge" class="st-chatu8-para-ver-pill">v1.1.0</span>
+            </b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="st-chatu8-para-setting-note">
+                无侵入式辅助插件：复用 <b>st-chatu8 (智绘姬)</b> 的世界书、角色参考、LLM 预设与生图后端，新增「划词选段生图」与「段落选择器生图」功能。
+            </div>
+
+            <div class="st-chatu8-para-update-card">
+                <div class="st-chatu8-para-update-info">
+                    <div class="st-chatu8-para-update-head">
+                        <span class="st-chatu8-para-update-label">版本与在线更新</span>
+                        <span id="chatu8_para_version_badge" class="st-chatu8-para-status-tag">v1.1.0</span>
+                    </div>
+                    <div id="chatu8_para_update_desc" class="st-chatu8-para-update-desc">
+                        支持在插件内直接拉取 GitHub 最新版本并刷新生效
+                    </div>
+                </div>
+                <div class="st-chatu8-para-update-actions">
+                    <button id="chatu8_para_check_update" type="button" class="menu_button menu_button_icon">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <span>检查更新</span>
+                    </button>
+                    <button id="chatu8_para_do_update" type="button" class="menu_button menu_button_icon st-chatu8-para-update-primary">
+                        <i class="fa-solid fa-cloud-arrow-down"></i>
+                        <span>一键更新</span>
+                    </button>
+                </div>
+            </div>
+
+            <label class="checkbox_label" for="chatu8_para_auto_check_update">
+                <input id="chatu8_para_auto_check_update" type="checkbox" />
+                <span>启动酒馆时自动检查插件更新（有新版时提示）</span>
+            </label>
+
+            <hr class="sysHR" />
+
+            <label class="checkbox_label" for="chatu8_para_enabled">
+                <input id="chatu8_para_enabled" type="checkbox" />
+                <span>启用段落生图助手</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_selection_bar">
+                <input id="chatu8_para_selection_bar" type="checkbox" />
+                <span>启用划词选段浮窗（在消息中选中文字后弹出快捷按钮）</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_mes_button">
+                <input id="chatu8_para_mes_button" type="checkbox" />
+                <span>在每条消息操作栏添加「段落生图」图标按钮</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_inject_bubble">
+                <input id="chatu8_para_inject_bubble" type="checkbox" />
+                <span>在智绘姬双击操作气泡中注入「选定段落生图」按钮</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_apply_regex">
+                <input id="chatu8_para_apply_regex" type="checkbox" />
+                <span>套用智绘姬「正则预设」过滤思维链与非正文内容（同步读取智绘姬当前正则配置）</span>
+            </label>
+
+            <hr class="sysHR" />
+            <div class="st-chatu8-para-section-title">默认生图策略</div>
+
+            <label class="checkbox_label" for="chatu8_para_keep_existing">
+                <input id="chatu8_para_keep_existing" type="checkbox" />
+                <span>保留本楼层已有图片（避免生成新段落配图时覆盖旧图）</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_full_context">
+                <input id="chatu8_para_full_context" type="checkbox" />
+                <span>携带完整楼层作语境参考（更好识别角色/世界书/代词；关闭则仅发选中段落）</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_single_image">
+                <input id="chatu8_para_single_image" type="checkbox" />
+                <span>强制单图模式（每次选段仅保留 1 张配图）</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_lock_anchor">
+                <input id="chatu8_para_lock_anchor" type="checkbox" />
+                <span>精准锁定插图位置（强制将配图插在选中段落末尾）</span>
+            </label>
+
+            <div class="st-chatu8-para-field">
+                <label for="chatu8_para_prompt_template">附加段落指令模板（可用占位符：<code>{{selected}}</code>、<code>{{anchor}}</code>、<code>{{demand}}</code>）</label>
+                <textarea id="chatu8_para_prompt_template" class="text_pole textarea_compact" rows="4"></textarea>
+                <div class="st-chatu8-para-field-actions">
+                    <button id="chatu8_para_reset_template" type="button" class="menu_button menu_button_icon">
+                        <i class="fa-solid fa-rotate-left"></i>
+                        <span>恢复默认模板</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
