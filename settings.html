@@ -2,21 +2,56 @@
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
             <b class="st-chatu8-para-drawer-title">
-                <span>🎨 智绘姬·段落生图助手</span>
-                <span id="chatu8_para_drawer_badge" class="st-chatu8-para-ver-pill">v1.1.0</span>
+                <span>🎨 智绘姬·段落生图 &amp; NAI极简前端</span>
+                <span id="chatu8_para_drawer_badge" class="st-chatu8-para-ver-pill">v1.2.6</span>
             </b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
             <div class="st-chatu8-para-setting-note">
-                无侵入式辅助插件：复用 <b>st-chatu8 (智绘姬)</b> 的世界书、角色参考、LLM 预设与生图后端，新增「划词选段生图」与「段落选择器生图」功能。
+                无侵入式转接 <b>st-chatu8 (智绘姬)</b>：提供「<b>NAI 极简配置前端</b>」、「<b>一键脱敏配置分享包（不含密钥）</b>」以及「<b>划词/选段生图</b>」功能。
             </div>
+
+            <div class="st-chatu8-lite-launch-card">
+                <div class="st-chatu8-lite-launch-head">
+                    <div class="st-chatu8-lite-launch-title">🎛️ 智绘姬·NAI 极简控制台（群友省心版）</div>
+                    <div class="st-chatu8-lite-launch-desc">
+                        屏蔽繁杂生图/视频后端，仅保留 <b>NovelAI 绘图 · 角色与服装 · LLM 生词 · 正则过滤</b>，支持一键导出不含密钥的配置给群友傻瓜式导入。
+                    </div>
+                </div>
+                <div class="st-chatu8-lite-launch-btns">
+                    <button id="chatu8_para_open_lite_hub" type="button" class="menu_button menu_button_icon st-chatu8-para-update-primary highlight">
+                        <i class="fa-solid fa-sliders"></i>
+                        <span>打开 NAI 极简面板</span>
+                    </button>
+                    <button id="chatu8_para_quick_import" type="button" class="menu_button menu_button_icon">
+                        <i class="fa-solid fa-file-import"></i>
+                        <span>导入群友配置</span>
+                    </button>
+                    <button id="chatu8_para_quick_export" type="button" class="menu_button menu_button_icon">
+                        <i class="fa-solid fa-box-archive"></i>
+                        <span>导出脱敏分享包</span>
+                    </button>
+                </div>
+            </div>
+
+            <label class="checkbox_label" for="chatu8_para_wand_menu">
+                <input id="chatu8_para_wand_menu" type="checkbox" />
+                <span>在聊天输入框左侧魔法棒菜单（✨）显示「🎨 智绘姬·NAI 极简面板」快捷入口</span>
+            </label>
+
+            <label class="checkbox_label" for="chatu8_para_hide_complex_tabs">
+                <input id="chatu8_para_hide_complex_tabs" type="checkbox" />
+                <span>净化原版智绘姬设置菜单（隐藏 SD / ComfyUI / RunningHub / 视频 / Banana 等无关页签）</span>
+            </label>
+
+            <hr class="sysHR" />
 
             <div class="st-chatu8-para-update-card">
                 <div class="st-chatu8-para-update-info">
                     <div class="st-chatu8-para-update-head">
                         <span class="st-chatu8-para-update-label">版本与在线更新</span>
-                        <span id="chatu8_para_version_badge" class="st-chatu8-para-status-tag">v1.1.0</span>
+                        <span id="chatu8_para_version_badge" class="st-chatu8-para-status-tag">v1.2.6</span>
                     </div>
                     <div id="chatu8_para_update_desc" class="st-chatu8-para-update-desc">
                         支持在插件内直接拉取 GitHub 最新版本并刷新生效
@@ -40,6 +75,7 @@
             </label>
 
             <hr class="sysHR" />
+            <div class="st-chatu8-para-section-title">段落生图助手开关</div>
 
             <label class="checkbox_label" for="chatu8_para_enabled">
                 <input id="chatu8_para_enabled" type="checkbox" />
@@ -67,7 +103,7 @@
             </label>
 
             <hr class="sysHR" />
-            <div class="st-chatu8-para-section-title">默认生图策略</div>
+            <div class="st-chatu8-para-section-title">默认选段生图策略</div>
 
             <label class="checkbox_label" for="chatu8_para_keep_existing">
                 <input id="chatu8_para_keep_existing" type="checkbox" />

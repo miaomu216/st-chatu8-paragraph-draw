@@ -1,6 +1,8 @@
 // ============================================================================
-// 智绘姬·段落生图助手 (st-chatu8-paragraph-draw)
-// 无侵入式 SillyTavern 第三方扩展：为 st-chatu8 增加「划词选段生图」与「段落选择器生图」
+// 智绘姬·段落生图 & NAI 极简前端 (st-chatu8-paragraph-draw)
+// 无侵入式 SillyTavern 第三方扩展：
+//  1) 为 st-chatu8 提供「NAI 极简前端（仅保留 NAI绘图/角色/LLM/正则）」与「群友一键脱敏配置导入导出」
+//  2) 为 st-chatu8 增加「划词选段生图」与「段落选择器生图」
 // ============================================================================
 
 import {
@@ -9,6 +11,7 @@ import {
     event_types,
     getRequestHeaders,
     saveChatConditional,
+    saveSettings,
     saveSettingsDebounced,
 } from '../../../../script.js';
 import { extension_settings, getContext } from '../../../extensions.js';
@@ -20,10 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js';
+} from './core.js?v=1.2.6';
+import {
+    exportDesensitizedBundle,
+    flushPendingImportedKeys,
+    openChatu8LiteHub,
+} from './lite-hub.js?v=1.2.6';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.1.0';
+const PLUGIN_VERSION = '1.2.6';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -39,6 +47,8 @@ const CHATU8_EVENTS = {
 const DEFAULT_SETTINGS = {
     enabled: true,
     autoCheckUpdate: true,
+    wandMenuEnabled: true,
+    hideComplexChatu8Tabs: true,
     selectionBarEnabled: true,
     messageButtonEnabled: true,
     injectChatu8Bubble: true,
@@ -75,7 +85,7 @@ const updateState = {
 };
 
 // ============================================================================
-// 设置读写
+// 设置读写与原版菜单净化
 // ============================================================================
 
 function getSettings() {
@@ -93,6 +103,68 @@ function getSettings() {
 
 function getChatu8Settings() {
     return extension_settings[CHATU8_EXT_NAME] || null;
+}
+
+async function saveAllSettings(immediate = false) {
+    if (immediate && typeof saveSettings === 'function') {
+        try {
+            await saveSettings();
+            return;
+        } catch {
+            // 回退防抖保存
+        }
+    }
+    saveSettingsDebounced();
+}
+
+function applyNavFilterClass() {
+    const s = getSettings();
+    document.body.classList.toggle('st-chatu8-lite-nav-filter', Boolean(s.hideComplexChatu8Tabs));
+}
+
+function launchLiteHub(initialTab = 'quickstart', triggerFileImport = false) {
+    openChatu8LiteHub({
+        initialTab,
+        triggerFileImport,
+        pluginVersion: PLUGIN_VERSION,
+        getChatu8Settings,
+        getParaSettings: getSettings,
+        saveAllSettings,
+        syncParaSettingsUI: syncSettingsUI,
+        applyNavFilterClass,
+        bindOverlayVisualViewport,
+    });
+}
+
+/**
+ * 在聊天输入框左侧的魔法棒菜单 (#extensionsMenu) 中挂载极简面板快捷入口
+ */
+function syncWandMenuEntry() {
+    const s = getSettings();
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu) return;
+
+    const existing = document.getElementById('st-chatu8-lite-wand-item');
+    if (!s.wandMenuEnabled) {
+        if (existing) existing.remove();
+        return;
+    }
+    if (existing) return;
+
+    const item = document.createElement('div');
+    item.id = 'st-chatu8-lite-wand-item';
+    item.className = 'list-group-item flex-container flexGap5 interactable';
+    item.tabIndex = 0;
+    item.title = '打开智绘姬·NAI 极简前端（一键导入配置 / 调参）';
+    item.innerHTML = `
+        <div class="fa-solid fa-palette extensionsMenuExtensionButton"></div>
+        <span>智绘姬·NAI 极简面板</span>
+    `;
+    item.addEventListener('click', () => {
+        menu.style.display = 'none';
+        launchLiteHub('quickstart', false);
+    });
+    menu.prepend(item);
 }
 
 /**
@@ -134,6 +206,7 @@ function isChatu8MobileMode() {
 function compareSemver(vA, vB) {
     const parse = (v) => String(v || '')
         .replace(/^v/i, '')
+        .split('-')[0]
         .trim()
         .split('.')
         .map((n) => Number.parseInt(n, 10) || 0);
@@ -148,9 +221,6 @@ function compareSemver(vA, vB) {
     return 0;
 }
 
-/**
- * 探测插件当前安装作用域（local / global），兼容新旧版 SillyTavern
- */
 async function resolveExtensionInstallScope() {
     try {
         const res = await fetch('/api/extensions/discover', {
@@ -247,9 +317,6 @@ function renderUpdateStatusUI() {
     }
 }
 
-/**
- * 检查插件是否有远端更新（优先调用酒馆原生 /api/extensions/version，辅以远端 manifest 版本号比对）
- */
 async function checkPluginUpdate({ silent = false } = {}) {
     if (isCheckingUpdate || isUpdatingPlugin) return updateState;
     isCheckingUpdate = true;
@@ -282,7 +349,8 @@ async function checkPluginUpdate({ silent = false } = {}) {
         const remoteVer = remoteVerSettled.status === 'fulfilled' ? remoteVerSettled.value : '';
 
         const hasGitRepo = Boolean(gitData && typeof gitData === 'object' && gitData.currentCommitHash);
-        const gitHasUpdate = hasGitRepo && gitData.isUpToDate === false;
+        const localIsNewerPreview = Boolean(remoteVer && compareSemver(PLUGIN_VERSION, remoteVer) > 0);
+        const gitHasUpdate = hasGitRepo && gitData.isUpToDate === false && !localIsNewerPreview;
         const manifestHasUpdate = Boolean(remoteVer && compareSemver(remoteVer, PLUGIN_VERSION) > 0);
 
         if (!hasGitRepo && !remoteVer) {
@@ -329,9 +397,6 @@ async function checkPluginUpdate({ silent = false } = {}) {
     return updateState;
 }
 
-/**
- * 调用酒馆官方 /api/extensions/update 接口一键拉取最新代码并刷新生效
- */
 async function performPluginUpdate(triggerBtn = null) {
     if (isUpdatingPlugin) return;
     isUpdatingPlugin = true;
@@ -471,9 +536,6 @@ function getVisualViewportMetrics() {
     };
 }
 
-/**
- * 将 fixed 元素按真实可视视口坐标对齐（抵消 SillyTavern html transform/perspective 包含块偏移与移动端软键盘位移）
- */
 function alignFixedElementToClientPos(el, targetLeft, targetTop) {
     el.style.left = `${Math.round(targetLeft)}px`;
     el.style.top = `${Math.round(targetTop)}px`;
@@ -489,9 +551,6 @@ function alignFixedElementToClientPos(el, targetLeft, targetTop) {
     }
 }
 
-/**
- * 持续将弹窗遮罩同步到当前 visualViewport，解决移动端顶栏裁切与软键盘弹出遮挡
- */
 function bindOverlayVisualViewport(overlay) {
     let rafId = 0;
     const sync = () => {
@@ -542,14 +601,12 @@ function applyTemporaryLocksForMessage(mesId) {
         msg.extra = {};
     }
 
-    // 1. 快照并锁定 insertOriginalText 模式的 lockedTags
     const hadLockedTagsProp = Object.prototype.hasOwnProperty.call(msg.extra, 'lockedTags');
     const originalLockedTags = Array.isArray(msg.extra.lockedTags) ? [...msg.extra.lockedTags] : [];
     const existingPureTags = extractExistingPureTags(msg.mes || '', startTag, endTag);
     const mergedLockedTags = Array.from(new Set([...originalLockedTags, ...existingPureTags]));
     msg.extra.lockedTags = mergedLockedTags;
 
-    // 2. 快照并锁定 extra.images[swipeId] 模式
     const swipeKey = msg.swipe_id ?? 0;
     let originalExtraImageLocks = null;
     if (msg.extra.images && Array.isArray(msg.extra.images[swipeKey])) {
@@ -648,7 +705,6 @@ async function dispatchSyntheticTrigger(mesTextEl) {
         return;
     }
 
-    // 移动端 / iOS：智绘姬使用 3 次连续 touchend 触发
     const makeTouchEvent = (type) => {
         const ev = new Event(type, { bubbles: true, cancelable: true });
         const touchObj = { clientX: x, clientY: y, pageX: x, pageY: y, identifier: 1, target: mesTextEl };
@@ -666,13 +722,9 @@ async function dispatchSyntheticTrigger(mesTextEl) {
     }
 }
 
-/**
- * 将段落指令注入到 LLM 请求的 prompt 消息数组中（兼容纯文本与多模态数组消息）
- */
 function injectDirectiveIntoPromptMessages(promptMessages, directive) {
     if (!Array.isArray(promptMessages) || promptMessages.length === 0 || !directive) return;
 
-    // 若 directive 已经通过 {{用户需求}} 占位符注入，避免重复
     const marker = directive.slice(0, Math.min(40, directive.length));
     const alreadyPresent = promptMessages.some((m) => {
         if (typeof m?.content === 'string') return m.content.includes(marker);
@@ -683,7 +735,6 @@ function injectDirectiveIntoPromptMessages(promptMessages, directive) {
     });
     if (alreadyPresent) return;
 
-    // 找到最后一条 user 消息，将高优先级段落指令附在末尾
     let targetIdx = -1;
     for (let i = promptMessages.length - 1; i >= 0; i--) {
         if (promptMessages[i]?.role === 'user') {
@@ -732,9 +783,6 @@ function cleanupActiveJob(reason = '') {
     }
 }
 
-/**
- * 核心入口：对指定楼层的指定段落发起智绘姬生图
- */
 async function startParagraphDraw({
     mesId,
     mesTextEl,
@@ -790,14 +838,12 @@ async function startParagraphDraw({
         singleImageOnly: optSingleImage,
     });
 
-    // 若当前已有智绘姬气泡打开，则先关闭并等待其关闭动画结束，避免 handleDoubleClick 因 currentOverlay 非空而忽略
     const hadOpenBubble = Boolean(document.querySelector('.st-chatu8-click-trigger-overlay, .st-chatu8-click-trigger-bubble'));
     if (hadOpenBubble) {
         closeAnyOpenChatu8Bubble();
         await new Promise((r) => setTimeout(r, 170));
     }
 
-    // 注册拦截器
     const job = {
         mesId,
         rawMes,
@@ -817,19 +863,16 @@ async function startParagraphDraw({
         onLlmResponse: null,
     };
 
-    // 1. 纯选段模式：替换发往智绘姬正则处理器的当前楼层正文为选中段落
     if (!optFullContext) {
         job.onRegexTest = (data) => {
             if (!activeJob || activeJob !== job || !data) return;
             if (typeof data.message === 'string' && data.message === job.rawMes) {
-                console.log(`[${EXTENSION_NAME}] 纯选段模式：已将本楼层正文替换为选中段落 (${job.selectedText.length} 字)`);
                 data.message = job.selectedText;
             }
         };
         eventSource.makeFirst(CHATU8_EVENTS.REGEX_TEST_MESSAGE, job.onRegexTest);
     }
 
-    // 2. LLM 请求拦截：追踪本次请求 ID，并确保段落聚焦指令已写入 prompt
     job.onLlmRequest = (data) => {
         if (!activeJob || activeJob !== job || !data) return;
         if (data.id) {
@@ -838,11 +881,9 @@ async function startParagraphDraw({
         if (Array.isArray(data.prompt)) {
             injectDirectiveIntoPromptMessages(data.prompt, job.directive);
         }
-        console.log(`[${EXTENSION_NAME}] 已接管智绘姬 LLM 生图请求 (id=${data.id}), 锚点="${job.anchorLine}"`);
     };
     eventSource.makeFirst(CHATU8_EVENTS.LLM_IMAGE_GEN_REQUEST, job.onLlmRequest);
 
-    // 3. LLM 响应拦截：强制单图 + 精准锚点改写 + 临时锁定保护同楼层已有图片
     job.onLlmResponse = (data) => {
         if (!activeJob || activeJob !== job || !data) return;
         if (job.llmRequestIds.size > 0 && !job.llmRequestIds.has(data.id)) return;
@@ -856,8 +897,6 @@ async function startParagraphDraw({
 
         const hasImg = hasImageBlockInResponse(data.result);
         if (!hasImg && job.attemptsSeen < job.retryBudget) {
-            // st-chatu8 将自动重试，保持任务继续挂载
-            console.log(`[${EXTENSION_NAME}] 第 ${job.attemptsSeen} 次响应未包含 <image>，等待智绘姬自动重试...`);
             return;
         }
 
@@ -867,7 +906,6 @@ async function startParagraphDraw({
                 singleImageOnly: job.singleImageOnly,
                 lockAnchor: job.lockAnchor,
             });
-            console.log(`[${EXTENSION_NAME}] 已校准段落生图锚点为: "${job.anchorLine}"`);
 
             if (job.keepExistingImages) {
                 const lockHandle = applyTemporaryLocksForMessage(job.mesId);
@@ -881,7 +919,6 @@ async function startParagraphDraw({
                     };
                     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, onRendered);
                     eventSource.on(event_types.USER_MESSAGE_RENDERED, onRendered);
-                    // 兜底定时器：确保无论何种模式（含非 insertOriginalText）都能准确还原锁状态
                     setTimeout(() => {
                         eventSource.removeListener(event_types.CHARACTER_MESSAGE_RENDERED, onRendered);
                         eventSource.removeListener(event_types.USER_MESSAGE_RENDERED, onRendered);
@@ -895,7 +932,6 @@ async function startParagraphDraw({
     };
     eventSource.makeFirst(CHATU8_EVENTS.LLM_IMAGE_GEN_RESPONSE, job.onLlmResponse);
 
-    // 4. 任务取消监听：防止手动取消后任务残留
     job.onCancelById = (data) => {
         if (!activeJob || activeJob !== job) return;
         if (!data?.id || job.llmRequestIds.has(data.id)) {
@@ -904,14 +940,12 @@ async function startParagraphDraw({
     };
     eventSource.on(CHATU8_EVENTS.CANCEL_LLM_BY_ID, job.onCancelById);
 
-    // 超时兜底（10 分钟）
     job.timeoutId = setTimeout(() => {
         cleanupActiveJob('任务超时自动清理');
     }, 620000);
 
     activeJob = job;
 
-    // 临时覆写智绘姬配置：绕过需求弹窗、注入段落需求、确保点击触发开启
     const savedClickTrigger = chatu8Settings.clickTriggerEnabled;
     const savedDemandEnabled = chatu8Settings.imageGenDemandEnabled;
     const savedDefaultDemand = chatu8Settings.defaultImageDemand;
@@ -927,7 +961,6 @@ async function startParagraphDraw({
         const bubble = document.querySelector('.st-chatu8-click-trigger-bubble');
         const imgGenBtn = findChatu8ImageGenButtonInBubble(bubble);
         if (imgGenBtn) {
-            // processImageLikeRequest 会同步读取 imageGenDemandEnabled 和 defaultImageDemand
             imgGenBtn.click();
             triggered = true;
             toastr.info('🎨 已向智绘姬发送「指定段落生图」请求...', '智绘姬·段落生图助手');
@@ -976,13 +1009,11 @@ function ensureSelectionBar() {
         </button>
     `;
 
-    // 桌面鼠标防止点击浮窗时导致选区提前丢失
     bar.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
     });
 
-    // 移动端触摸保护：不调用 preventDefault 以保留合成 click，同时冻结 selectionchange 引起的浮窗清理
     bar.addEventListener('touchstart', () => {
         if (selectionBarTouchResetTimer) {
             clearTimeout(selectionBarTouchResetTimer);
@@ -1060,7 +1091,6 @@ function updateSelectionBar() {
         return;
     }
 
-    // 如果弹窗打开中，不展示划词浮窗
     if (document.querySelector('.st-chatu8-para-modal-overlay')) {
         hideSelectionBar();
         return;
@@ -1082,13 +1112,11 @@ function updateSelectionBar() {
     const startInfo = getMesInfoFromElement(range.startContainer);
     const endInfo = getMesInfoFromElement(range.endContainer);
 
-    // 要求选区起止位于同一条消息的 .mes_text 内
     if (!startInfo || !endInfo || startInfo.mesId !== endInfo.mesId) {
         hideSelectionBar();
         return;
     }
 
-    // 避免选中智绘姬图片按钮或弹窗内的文本
     const startEl = range.startContainer.nodeType === Node.TEXT_NODE
         ? range.startContainer.parentElement
         : range.startContainer;
@@ -1112,7 +1140,6 @@ function updateSelectionBar() {
 
     bar.classList.add('visible');
 
-    // 基于可视视口定位，移动端优先放在选区下方以避开系统自带「复制/全选」菜单
     const barRect = bar.getBoundingClientRect();
     const vp = getVisualViewportMetrics();
     const minX = vp.left + 10;
@@ -1147,7 +1174,7 @@ function scheduleSelectionBarUpdate() {
 // ============================================================================
 
 function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
-    const existing = document.querySelector('.st-chatu8-para-modal-overlay');
+    const existing = document.querySelector('.st-chatu8-para-modal-overlay:not(.st-chatu8-lite-overlay)');
     if (existing) existing.remove();
 
     const settings = getSettings();
@@ -1184,6 +1211,7 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
                 <span class="st-chatu8-para-modal-subtitle">${escapeHtml(subtitleText)}</span>
             </div>
             <div class="st-chatu8-para-modal-header-actions">
+                <button type="button" class="st-chatu8-para-mini-btn" data-role="modal-open-lite" title="打开智绘姬·NAI 极简配置面板">🎛️ 调参</button>
                 ${modalUpdateBtnHtml}
                 <button type="button" class="st-chatu8-para-close-btn" title="关闭">&times;</button>
             </div>
@@ -1261,6 +1289,7 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
     const cancelBtn = modal.querySelector('.st-chatu8-para-btn.cancel');
     const closeBtn = modal.querySelector('.st-chatu8-para-close-btn');
     const modalUpdateBtn = modal.querySelector('[data-role="modal-update-plugin"]');
+    const modalOpenLiteBtn = modal.querySelector('[data-role="modal-open-lite"]');
     const demandInput = modal.querySelector('#st-chatu8-para-demand-input');
     const optsSummaryText = modal.querySelector('[data-role="opts-summary-text"]');
 
@@ -1285,8 +1314,11 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
     modalUpdateBtn?.addEventListener('click', () => {
         performPluginUpdate(modalUpdateBtn);
     });
+    modalOpenLiteBtn?.addEventListener('click', () => {
+        closeModal();
+        launchLiteHub('nai', false);
+    });
 
-    // 移动端软键盘弹出后确保需求输入框滚动进可视区域
     demandInput?.addEventListener('focus', () => {
         if (!isMobile) return;
         setTimeout(() => {
@@ -1301,7 +1333,6 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
         optsSummaryText.textContent = `⚙️ 生图策略选项（已启用 ${enabledCount}/${inputs.length} 项）`;
     };
 
-    // 记忆选项勾选变化
     modal.querySelectorAll('input[data-opt]').forEach((input) => {
         input.addEventListener('change', () => {
             const key = input.dataset.opt;
@@ -1487,7 +1518,6 @@ function tryInjectIntoChatu8Bubble(bubble) {
 
     imgGenBtn.insertAdjacentElement('afterend', btn);
 
-    // 若用户点击「下一页」后再点「上一页」，自动重新注入按钮
     if (!bubble.dataset.paraPageObserver) {
         bubble.dataset.paraPageObserver = '1';
         const pageObs = new MutationObserver(() => {
@@ -1504,7 +1534,6 @@ function tryInjectIntoChatu8Bubble(bubble) {
 }
 
 function startObservers() {
-    // 记录用户最近一次在正文上双击/点击的 .mes_text，供智绘姬气泡按钮定位楼层
     const trackMesText = (e) => {
         const info = getMesInfoFromElement(e.target);
         if (info?.mesText) {
@@ -1514,7 +1543,6 @@ function startObservers() {
     document.addEventListener('dblclick', trackMesText, true);
     document.addEventListener('touchend', trackMesText, { capture: true, passive: true });
 
-    // 监听智绘姬操作气泡弹出
     if (bubbleObserver) bubbleObserver.disconnect();
     bubbleObserver = new MutationObserver((mutations) => {
         for (const m of mutations) {
@@ -1531,7 +1559,6 @@ function startObservers() {
     });
     bubbleObserver.observe(document.body, { childList: true, subtree: false });
 
-    // 监听 #chat 变化以挂载消息按钮
     const attachChatObserver = () => {
         const chatEl = document.getElementById('chat');
         if (!chatEl) {
@@ -1547,14 +1574,12 @@ function startObservers() {
     };
     attachChatObserver();
 
-    // 监听划词选区事件（兼容桌面鼠标与移动端长按选词）
     document.addEventListener('mouseup', scheduleSelectionBarUpdate);
     document.addEventListener('keyup', scheduleSelectionBarUpdate);
     document.addEventListener('selectionchange', scheduleSelectionBarUpdate);
     document.addEventListener('scroll', hideSelectionBar, true);
     window.addEventListener('resize', hideSelectionBar);
 
-    // SillyTavern 生命周期事件
     eventSource.on(event_types.CHAT_CHANGED, () => {
         hideSelectionBar();
         cleanupActiveJob('切换聊天');
@@ -1582,6 +1607,8 @@ function syncSettingsUI() {
     };
     bindVal('chatu8_para_enabled', s.enabled);
     bindVal('chatu8_para_auto_check_update', s.autoCheckUpdate);
+    bindVal('chatu8_para_wand_menu', s.wandMenuEnabled);
+    bindVal('chatu8_para_hide_complex_tabs', s.hideComplexChatu8Tabs);
     bindVal('chatu8_para_selection_bar', s.selectionBarEnabled);
     bindVal('chatu8_para_mes_button', s.messageButtonEnabled);
     bindVal('chatu8_para_inject_bubble', s.injectChatu8Bubble);
@@ -1618,6 +1645,8 @@ async function initSettingsUI() {
 
     const s = getSettings();
     syncSettingsUI();
+    applyNavFilterClass();
+    syncWandMenuEntry();
     renderUpdateStatusUI();
 
     const bindCheckbox = (id, key, onChange) => {
@@ -1635,6 +1664,8 @@ async function initSettingsUI() {
         if (!s.enabled) hideSelectionBar();
     });
     bindCheckbox('chatu8_para_auto_check_update', 'autoCheckUpdate');
+    bindCheckbox('chatu8_para_wand_menu', 'wandMenuEnabled', syncWandMenuEntry);
+    bindCheckbox('chatu8_para_hide_complex_tabs', 'hideComplexChatu8Tabs', applyNavFilterClass);
     bindCheckbox('chatu8_para_selection_bar', 'selectionBarEnabled', () => {
         if (!s.selectionBarEnabled) hideSelectionBar();
     });
@@ -1645,6 +1676,20 @@ async function initSettingsUI() {
     bindCheckbox('chatu8_para_full_context', 'useFullContext');
     bindCheckbox('chatu8_para_single_image', 'singleImageOnly');
     bindCheckbox('chatu8_para_lock_anchor', 'lockAnchor');
+
+    document.getElementById('chatu8_para_open_lite_hub')?.addEventListener('click', () => {
+        launchLiteHub('quickstart', false);
+    });
+    document.getElementById('chatu8_para_quick_import')?.addEventListener('click', () => {
+        launchLiteHub('quickstart', true);
+    });
+    document.getElementById('chatu8_para_quick_export')?.addEventListener('click', () => {
+        exportDesensitizedBundle({
+            getChatu8Settings,
+            getParaSettings: getSettings,
+            pluginVersion: PLUGIN_VERSION,
+        });
+    });
 
     document.getElementById('chatu8_para_check_update')?.addEventListener('click', () => {
         checkPluginUpdate({ silent: false });
@@ -1680,7 +1725,9 @@ jQuery(async () => {
     const s = getSettings();
     await initSettingsUI();
     startObservers();
-    console.log(`[${EXTENSION_NAME}] 智绘姬·段落生图助手 v${PLUGIN_VERSION} 已加载`);
+    setTimeout(syncWandMenuEntry, 1200);
+    flushPendingImportedKeys(saveAllSettings);
+    console.log(`[${EXTENSION_NAME}] 智绘姬·段落生图 & NAI极简前端 v${PLUGIN_VERSION} 已加载`);
 
     if (s.autoCheckUpdate) {
         setTimeout(() => {
