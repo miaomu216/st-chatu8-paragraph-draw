@@ -1,6 +1,6 @@
 // ============================================================================
-// 智绘姬·NAI 极简前端 & 群友脱敏配置分享模块 (lite-hub.js)
-// 无侵入式转接 st-chatu8：仅暴露「快速上手/分享包 · NAI绘图 · 角色服装 · LLM · 正则触发」五大核心板块
+// 智绘姬·NAI 极简前端 & 脱敏配置导入导出模块 (lite-hub.js)
+// 无侵入式转接 st-chatu8：仅暴露「快速上手/配置包 · NAI绘图 · 角色服装 · LLM · 正则触发 · 图片缓存」核心板块
 // ============================================================================
 
 const SHARE_BUNDLE_MAGIC = 'st-chatu8-nai-lite-share-v1';
@@ -22,7 +22,7 @@ const SECRET_KEY_NAME_RE = new RegExp([
     'vertex.*(?:json|cred|key)',
 ].join('|'), 'i');
 
-// 2. 自定义接口网址 / 反代地址属性名匹配（可选脱敏，导入时若为空绝不覆盖群友本地网址）
+// 2. 自定义接口网址 / 反代地址属性名匹配（可选脱敏，导入时若为空绝不覆盖本地已有网址）
 const URL_KEY_NAME_RE = /(?:api[_-]?url|base[_-]?url|other[_-]?site|novelaiOtherSite|proxy[_-]?url|cloudQueueUrl|sdUrl|comfyuiUrl|runninghub.*url|banana.*url)/i;
 
 // 3. 非 NAI 绘图的第三方后端地址属性（导出分享包时顺手清空作者本地 SD/ComfyUI 局域网地址）
@@ -100,7 +100,7 @@ export function sanitizeChatu8ConfigForShare(rawChatu8Settings, {
     let scrubbedUrlCount = 0;
     let strippedMediaCount = 0;
 
-    // 剥离作者本地酒馆服务端图片路径映射表与生图缓存索引/日志（本地 /user/images/... 路径在群友设备上不存在，且会阻断读取 IndexedDB 并拖慢保存）
+    // 剥离本地酒馆服务端图片路径映射表与生图缓存索引/日志（本地 /user/images/... 路径在其他设备上不存在，且会阻断读取 IndexedDB 并拖慢保存）
     delete clone.configImageStorage;
     delete clone.jiuguanStorage;
     delete clone.logState;
@@ -234,7 +234,7 @@ export function sanitizeChatu8ConfigForShare(rawChatu8Settings, {
 }
 
 /**
- * 将群友导入的分享包安全合并进本地智绘姬配置（严格保留群友本地已填好的密钥与非空反代地址）
+ * 将导入的配置包安全合并进本地智绘姬配置（严格保留本地已填好的密钥与非空反代地址）
  */
 export function mergeImportedChatu8Config(targetChatu8Settings, incomingChatu8Settings, {
     mergeMode = 'merge',
@@ -1680,7 +1680,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.3.1',
+    pluginVersion = '1.3.2',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -1758,7 +1758,7 @@ export async function exportDesensitizedBundle({
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const filename = `智绘姬NAI群友分享包_${dateTag}.json`;
+    const filename = `智绘姬NAI脱敏配置包_${dateTag}.json`;
 
     const a = document.createElement('a');
     a.href = url;
@@ -2537,7 +2537,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.3.1',
+    pluginVersion = '1.3.2',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2621,7 +2621,7 @@ export function openChatu8LiteHub({
         </div>
 
         <div class="st-chatu8-lite-tabs" role="tablist">
-            <button type="button" class="st-chatu8-lite-tab active" data-tab="quickstart">🚀 快速上手 &amp; 分享包</button>
+            <button type="button" class="st-chatu8-lite-tab active" data-tab="quickstart">🚀 快速上手 &amp; 配置包</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="nai">🎨 NAI 绘图</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="character">👥 角色与服装</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="llm">🤖 LLM 生词</button>
@@ -2754,7 +2754,7 @@ export function openChatu8LiteHub({
     }
 
     // ------------------------------------------------------------------------
-    // Tab 1: 🚀 快速上手 & 脱敏分享包
+    // Tab 1: 🚀 快速上手 & 脱敏配置包
     // ------------------------------------------------------------------------
     async function renderQuickstartTab() {
         let scriptEnabled = true;
@@ -2801,8 +2801,8 @@ export function openChatu8LiteHub({
             <div class="st-chatu8-lite-card highlight-card">
                 <div class="st-chatu8-lite-card-head">
                     <div>
-                        <div class="st-chatu8-lite-card-title">📥 群友一键导入大佬配置包</div>
-                        <div class="st-chatu8-lite-card-desc">导入群内分享的 <code>.json</code> 配置（画风串、角色预览图与服装、LLM 预设与正则一步到位，自动保护你本地填好的密钥不被清空）</div>
+                        <div class="st-chatu8-lite-card-title">📥 一键导入配置包</div>
+                        <div class="st-chatu8-lite-card-desc">导入 <code>.json</code> 配置文件（画风串、角色预览图与服装、LLM 预设与正则一步到位，自动保留本地已填密钥不被清空）</div>
                     </div>
                     <button type="button" class="st-chatu8-para-btn primary" data-action="pick-import-file">
                         <i class="fa-solid fa-file-import"></i>
@@ -2886,8 +2886,8 @@ export function openChatu8LiteHub({
             <div class="st-chatu8-lite-card">
                 <div class="st-chatu8-lite-card-head">
                     <div>
-                        <div class="st-chatu8-lite-card-title">📦 一键导出群友分享包（自动脱敏 · 不含任何密钥）</div>
-                        <div class="st-chatu8-lite-card-desc">专为发群分享设计：四层递归扫描自动剥离 NAI Token、LLM API Key、Bearer Header 与 Vertex 凭据，绝不漏号</div>
+                        <div class="st-chatu8-lite-card-title">📦 一键导出脱敏配置包（不含任何密钥）</div>
+                        <div class="st-chatu8-lite-card-desc">用于配置备份或分享：四层递归扫描自动剥离 NAI Token、LLM API Key、Bearer Header 与 Vertex 凭据</div>
                     </div>
                 </div>
 
@@ -2914,7 +2914,7 @@ export function openChatu8LiteHub({
                     </label>
                     <label class="st-chatu8-para-option" style="grid-column: 1 / -1;">
                         <input type="checkbox" data-exp-opt="scrubCustomUrls" />
-                        <span>同时清空自定义反代/LLM 接口网址（私人自建反代建议勾选；公共接口不勾选可让群友免填网址只填 Key）</span>
+                        <span>同时清空自定义反代/LLM 接口网址（私人自建反代建议勾选；公共接口可不勾选以保留接口地址）</span>
                     </label>
                 </div>
 
@@ -2922,16 +2922,16 @@ export function openChatu8LiteHub({
                     <label>预览立绘导出策略（每个角色/服装仅导出当前选中的那 1 张封面图，默认轻量缩略压缩）</label>
                     <select class="st-chatu8-lite-select" data-exp-opt="previewImageMode">
                         <option value="compressed" selected>🪶 轻量缩略预览图（默认推荐 · 体积缩小约 95%，够清晰看立绘样子）</option>
-                        <option value="original">🖼️ 无损高清原图（保留原分辨率，角色多时分享包体积很大）</option>
+                        <option value="original">🖼️ 无损高清原图（保留原分辨率，角色多时配置包体积较大）</option>
                         <option value="none">🚫 不导出任何预览图（仅导出纯文本设定，体积最小）</option>
                     </select>
                 </div>
 
                 <div class="st-chatu8-lite-secret-row" style="margin-top:6px;">
-                    <input type="text" class="st-chatu8-lite-input" data-field="exp-note" placeholder="可选：写一句给群友的配置说明（例如：斗罗/全职国漫风 NAI4.5 预设 + 主角团立绘与服装）" />
+                    <input type="text" class="st-chatu8-lite-input" data-field="exp-note" placeholder="可选：添加配置备注说明（例如：国漫风 NAI4.5 预设 + 角色立绘与服装）" />
                     <button type="button" class="st-chatu8-para-btn cancel" data-action="do-export-share">
                         <i class="fa-solid fa-box-archive"></i>
-                        <span>导出脱敏分享包 (.json)</span>
+                        <span>导出脱敏配置包 (.json)</span>
                     </button>
                 </div>
             </div>
@@ -3271,7 +3271,7 @@ export function openChatu8LiteHub({
             ? ` · 含 ${incomingImageCount} 张预览立绘`
             : '';
         const noteHtml = isLiteBundle && parsed.note
-            ? `<div class="st-chatu8-lite-import-note">📝 分享者备注：${escapeHtml(parsed.note)}</div>`
+            ? `<div class="st-chatu8-lite-import-note">📝 配置备注：${escapeHtml(parsed.note)}</div>`
             : '';
         const timeStr = isLiteBundle && parsed.exportedAt
             ? ` · 导出时间 ${escapeHtml(parsed.exportedAt.slice(0, 16).replace('T', ' '))}`
@@ -3283,16 +3283,16 @@ export function openChatu8LiteHub({
                 <div class="st-chatu8-lite-card-title">✅ 已读取配置文件${timeStr}${imgCountBadge}</div>
                 ${noteHtml}
                 <div class="st-chatu8-lite-card-desc" style="margin:6px 0;">
-                    导入过程会<b>自动保留你本地已填写的 NAI 密钥和 LLM 密钥</b>，绝不会被分享包里的空值覆盖。请选择导入方式：
+                    导入过程会<b>自动保留本地已填写的 NAI 密钥和 LLM 密钥</b>，不会被配置包中的空值覆盖。请选择导入方式：
                 </div>
                 <div class="st-chatu8-lite-radio-row">
                     <label class="st-chatu8-para-option">
                         <input type="radio" name="chatu8_lite_import_mode" value="merge" checked />
-                        <span>🔄 智能合并（推荐：保留我原有的其他角色/预设，合并并更新大佬的配置）</span>
+                        <span>🔄 智能合并（推荐：保留本地原有的其他角色与预设，合并并更新导入项）</span>
                     </label>
                     <label class="st-chatu8-para-option">
                         <input type="radio" name="chatu8_lite_import_mode" value="replace" />
-                        <span>⚡ 完整对齐（除保留我的密钥外，其余预设列表完全与分享包保持一致）</span>
+                        <span>⚡ 完整对齐（除保留本地密钥外，其余预设列表与配置包完全一致）</span>
                     </label>
                 </div>
                 <div class="st-chatu8-lite-row-end" style="margin-top:10px;gap:8px;">
@@ -3441,7 +3441,7 @@ export function openChatu8LiteHub({
             const parsed = JSON.parse(text);
             const payload = parsed?.format === SHARE_BUNDLE_MAGIC ? parsed.chatu8Settings : parsed;
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-                toastr.error('该 JSON 文件不是有效的智绘姬配置分享包。', '文件格式不支持');
+                toastr.error('该 JSON 文件不是有效的智绘姬配置包。', '文件格式不支持');
                 return;
             }
             pendingImportBundle = parsed;
@@ -5595,7 +5595,7 @@ export function openChatu8LiteHub({
             <div class="st-chatu8-lite-card">
                 <div class="st-chatu8-lite-card-title">⚠️ 未检测到原版智绘姬 (st-chatu8) 设置面板</div>
                 <div class="st-chatu8-lite-card-desc" style="margin-top:6px;">
-                    本极简前端通过无侵入转接方式驱动原版智绘姬。请确认已在酒馆中安装并启用 <b>st-chatu8</b>，刷新页面等待 2~3 秒后再打开；您目前仍可在「🚀 快速上手 &amp; 分享包」页导入或导出配置文件。
+                    本极简前端通过无侵入转接方式驱动原版智绘姬。请确认已在酒馆中安装并启用 <b>st-chatu8</b>，刷新页面等待 2~3 秒后再打开；您目前仍可在「🚀 快速上手 &amp; 配置包」页导入或导出配置文件。
                 </div>
             </div>
         `;
