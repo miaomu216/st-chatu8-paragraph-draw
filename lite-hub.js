@@ -577,7 +577,7 @@ function renderTagPickerOptionsHtml(candidates, activeSet, placeholderText) {
 function renderTagBoxGridItemsHtml(items, itemKind = 'char') {
     const noun = itemKind === 'outfit' ? '服装' : '角色';
     if (!items.length) {
-        return `<div class="st-chatu8-lite-tag-empty">暂无已启用${noun}，从上方下拉点选或输入名称即可生成${noun}格子</div>`;
+        return `<div class="st-chatu8-lite-tag-empty">暂无已启用${noun}，从上方下拉点选或输入名称即可生成${noun}条目</div>`;
     }
     const iconCls = itemKind === 'outfit' ? 'fa-shirt' : 'fa-user';
     const kindCls = itemKind === 'outfit' ? 'is-outfit' : '';
@@ -585,7 +585,8 @@ function renderTagBoxGridItemsHtml(items, itemKind = 'char') {
         .map(
             (name, idx) => `
             <div class="st-chatu8-lite-tag-box ${kindCls}">
-                <div class="st-chatu8-lite-tag-box-main" title="${escapeHtml(name)}">
+                <div class="st-chatu8-lite-tag-box-main">
+                    <span class="st-chatu8-lite-tag-box-idx">${idx + 1}</span>
                     <i class="fa-solid ${iconCls} st-chatu8-lite-tag-box-icon"></i>
                     <span class="st-chatu8-lite-tag-box-name">${escapeHtml(name)}</span>
                 </div>
@@ -697,24 +698,132 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
     }
 }
 
-/**
- * 点击角色/服装预览图放大查看全尺寸大图
- */
-function openPhotoLightbox(src, title = '预览图') {
-    if (!src) return;
-    const existing = document.querySelector('.st-chatu8-lite-lightbox');
-    if (existing) existing.remove();
+function formatByteSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
 
-    const box = document.createElement('div');
-    box.className = 'st-chatu8-lite-lightbox';
-    box.innerHTML = `
-        <div class="st-chatu8-lite-lightbox-inner">
-            <img src="${escapeHtml(src)}" alt="${escapeHtml(title)}" />
-            <div class="st-chatu8-lite-lightbox-caption">${escapeHtml(title)}（点击任意处关闭）</div>
-        </div>
-    `;
-    box.addEventListener('click', () => box.remove());
-    document.body.appendChild(box);
+/**
+ * 将高分辨率原图 DataURL 在浏览器端离线缩放压缩为轻量高清 WebP/JPEG 缩略预览图（默认最长边 540px，体积缩小约 92%~96%）
+ */
+export async function compressImageDataUrlForShare(dataUrl, { maxSide = 540, quality = 0.72 } = {}) {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+        return dataUrl;
+    }
+    if (typeof document === 'undefined' || typeof Image === 'undefined') {
+        return dataUrl;
+    }
+    return await new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const origW = img.naturalWidth || img.width || 0;
+                const origH = img.naturalHeight || img.height || 0;
+                if (!origW || !origH) {
+                    resolve(dataUrl);
+                    return;
+                }
+                const scale = Math.min(1, maxSide / Math.max(origW, origH));
+                const targetW = Math.max(1, Math.round(origW * scale));
+                const targetH = Math.max(1, Math.round(origH * scale));
+
+                const canvas = document.createElement('canvas');
+                canvas.width = targetW;
+                canvas.height = targetH;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    resolve(dataUrl);
+                    return;
+                }
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(img, 0, 0, targetW, targetH);
+
+                // 优先输出 WebP（保留立绘透明底且同画质体积最小），不支持时铺白底回退 JPEG
+                let compressed = canvas.toDataURL('image/webp', quality);
+                if (!compressed || !compressed.startsWith('data:image/webp')) {
+                    const jpgCanvas = document.createElement('canvas');
+                    jpgCanvas.width = targetW;
+                    jpgCanvas.height = targetH;
+                    const jCtx = jpgCanvas.getContext('2d');
+                    if (jCtx) {
+                        jCtx.fillStyle = '#ffffff';
+                        jCtx.fillRect(0, 0, targetW, targetH);
+                        jCtx.drawImage(canvas, 0, 0);
+                        compressed = jpgCanvas.toDataURL('image/jpeg', quality);
+                    }
+                }
+                resolve(compressed && compressed.length < dataUrl.length ? compressed : dataUrl);
+            } catch {
+                resolve(dataUrl);
+            }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+    });
+}
+
+/**
+ * 读取指定角色或服装预设的多张预览图列表与当前选中索引
+ */
+export function getPresetPhotoGalleryInfo(kind, presetName, chatu8Settings) {
+    if (!presetName || !chatu8Settings || typeof chatu8Settings !== 'object') {
+        return { preset: null, imageIds: [], currentIndex: 0 };
+    }
+    if (kind === 'char') {
+        const preset = chatu8Settings.characterPresets?.[presetName];
+        if (!preset || typeof preset !== 'object') {
+            return { preset: null, imageIds: [], currentIndex: 0 };
+        }
+        const seen = new Set();
+        const imageIds = [];
+        if (Array.isArray(preset.photoMedia)) {
+            for (const item of preset.photoMedia) {
+                const id = typeof item?.id === 'string' ? item.id.trim() : '';
+                if (id && !seen.has(id)) {
+                    seen.add(id);
+                    imageIds.push(id);
+                }
+            }
+        }
+        if (Array.isArray(preset.photoImageIds)) {
+            for (const rawId of preset.photoImageIds) {
+                const id = typeof rawId === 'string' ? rawId.trim() : '';
+                if (id && !seen.has(id)) {
+                    seen.add(id);
+                    imageIds.push(id);
+                }
+            }
+        }
+        let currentIndex = 0;
+        if (imageIds.length > 0) {
+            if (preset.selectedPhotoId && imageIds.includes(preset.selectedPhotoId)) {
+                currentIndex = imageIds.indexOf(preset.selectedPhotoId);
+            } else if (Number.isInteger(preset.selectedPhotoIndex)) {
+                currentIndex = Math.max(0, Math.min(imageIds.length - 1, preset.selectedPhotoIndex));
+            }
+        }
+        return { preset, imageIds, currentIndex };
+    }
+
+    // kind === 'outfit'
+    const preset = chatu8Settings.outfitPresets?.[presetName];
+    if (!preset || typeof preset !== 'object') {
+        return { preset: null, imageIds: [], currentIndex: 0 };
+    }
+    if (preset.photoImageId && (!Array.isArray(preset.photoImageIds) || preset.photoImageIds.length === 0)) {
+        preset.photoImageIds = [preset.photoImageId];
+        delete preset.photoImageId;
+    }
+    const imageIds = Array.isArray(preset.photoImageIds)
+        ? preset.photoImageIds.map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+    const currentIndex = imageIds.length > 0
+        ? Math.max(0, Math.min(imageIds.length - 1, Number.isInteger(preset.selectedPhotoIndex) ? preset.selectedPhotoIndex : 0))
+        : 0;
+    return { preset, imageIds, currentIndex };
 }
 
 export async function flushPendingImportedKeys(saveAllSettings) {
@@ -1151,12 +1260,40 @@ export async function restoreChatu8ConfigImages(imagesMap, targetChatu8Settings)
     return writtenCount;
 }
 
+export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings) {
+    if (!imageId) return;
+    if (targetChatu8Settings?.configImageStorage && targetChatu8Settings.configImageStorage[imageId]) {
+        delete targetChatu8Settings.configImageStorage[imageId];
+    }
+    let db = null;
+    try {
+        db = await openChatu8ImageDB();
+        if (db.objectStoreNames.contains(CHATU8_IMG_STORE_NAME)) {
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction([CHATU8_IMG_STORE_NAME], 'readwrite');
+                tx.objectStore(CHATU8_IMG_STORE_NAME).delete(imageId);
+                tx.oncomplete = () => resolve();
+                tx.onerror = (ev) => reject(ev.target.error);
+            });
+        }
+    } catch (err) {
+        console.warn(`[st-chatu8-lite] 从 IndexedDB 删除图片 ${imageId} 失败:`, err);
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+}
+
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.2.7',
+    pluginVersion = '1.2.8',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
+    previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
     includeModules = { nai: true, character: true, llm: true, regex: true, para: true },
     shareNote = '',
 }) {
@@ -1166,20 +1303,32 @@ export async function exportDesensitizedBundle({
         return null;
     }
 
+    const effectiveImgMode = stripHeavyMedia ? 'none' : (previewImageMode || 'compressed');
+
     const liveSecrets = await collectLiveSecretsFromBackend();
     const { sanitized, stats } = sanitizeChatu8ConfigForShare(rawChatu8, {
         liveSecrets,
         scrubCustomUrls,
-        stripHeavyMedia,
+        stripHeavyMedia: effectiveImgMode === 'none',
         includeModules,
     });
 
-    // 从智绘姬 IndexedDB (chatu8_config_images) 或酒馆服务端读取角色/服装/画师串预览图打包进分享包
+    // 从智绘姬 IndexedDB (chatu8_config_images) 或酒馆服务端读取角色/服装/画师串预览图（默认压缩为轻量缩略预览图）
     let configImages = {};
-    if (!stripHeavyMedia) {
+    if (effectiveImgMode !== 'none') {
         const referencedImageIds = collectReferencedConfigImageIds(sanitized);
         if (referencedImageIds.size > 0) {
-            configImages = await exportChatu8ConfigImages(referencedImageIds, rawChatu8);
+            const rawImages = await exportChatu8ConfigImages(referencedImageIds, rawChatu8);
+            if (effectiveImgMode === 'compressed') {
+                for (const [imgId, dataUrl] of Object.entries(rawImages)) {
+                    configImages[imgId] = await compressImageDataUrlForShare(dataUrl, {
+                        maxSide: 540,
+                        quality: 0.72,
+                    });
+                }
+            } else {
+                configImages = rawImages;
+            }
         }
     }
     const exportedImageCount = Object.keys(configImages).length;
@@ -1196,13 +1345,14 @@ export async function exportDesensitizedBundle({
             scrubbedUrlCount: stats.scrubbedUrlCount,
             strippedMediaCount: stats.strippedMediaCount,
             exportedImageCount,
+            previewImageMode: effectiveImgMode,
         },
         chatu8Settings: sanitized,
         configImages,
         paragraphDrawSettings: includeModules.para ? JSON.parse(JSON.stringify(getParaSettings() || {})) : null,
     };
 
-    const jsonText = JSON.stringify(bundle, null, 2);
+    const jsonText = JSON.stringify(bundle);
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -1216,16 +1366,558 @@ export async function exportDesensitizedBundle({
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
 
-    const imgTip = stripHeavyMedia
-        ? '（已按勾选跳过预览图）'
-        : `，并打包 ${exportedImageCount} 张角色/服装/画风预览图`;
+    const sizeLabel = formatByteSize(blob.size);
+    const imgTip = effectiveImgMode === 'none'
+        ? '（已跳过预览图）'
+        : `，打包 ${exportedImageCount} 张${effectiveImgMode === 'compressed' ? '轻量缩略' : '原尺寸'}预览图`;
     toastr.success(
-        `已自动剥离 ${stats.scrubbedSecretCount} 处密钥字段${imgTip}，文件已开始下载！`,
+        `已剥离 ${stats.scrubbedSecretCount} 处密钥${imgTip}（总大小 ${sizeLabel}），已开始下载！`,
         '📦 脱敏配置包导出成功',
         { timeOut: 6500 },
     );
 
     return { filename, stats, exportedImageCount, sizeBytes: blob.size };
+}
+
+// ============================================================================
+// 智绘姬生图缓存数据库 (chatu8_gallery -> tupianhuancun) 跨页批量原图管理引擎
+// ============================================================================
+
+const CHATU8_GALLERY_DB_NAME = 'chatu8_gallery';
+const CHATU8_GALLERY_DB_VERSION = 6;
+const CHATU8_GALLERY_STORE_NAME = 'tupianhuancun';
+const CHATU8_GALLERY_META_KEY = 'tupianshuju';
+
+const CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) {
+            c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        table[i] = c >>> 0;
+    }
+    return table;
+})();
+
+function computeCrc32(uint8) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < uint8.length; i++) {
+        crc = CRC32_TABLE[(crc ^ uint8[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * 零依赖无损原图 ZIP 打包器（采用 PKZIP STORE 0 压缩率直存，100% 保留 NAI 原图字节与元数据，不耗 CPU）
+ * @param {Array<{name: string, data: Uint8Array | ArrayBuffer, mtime?: number}>} files
+ * @returns {Uint8Array}
+ */
+export function buildLosslessStoreZipBytes(files) {
+    const encoder = new TextEncoder();
+    const localChunks = [];
+    const centralChunks = [];
+    let offset = 0;
+
+    for (const file of files) {
+        const nameBytes = encoder.encode(file.name);
+        const rawBytes = file.data instanceof Uint8Array
+            ? file.data
+            : new Uint8Array(file.data);
+        const size = rawBytes.byteLength;
+        const crc = computeCrc32(rawBytes);
+
+        const d = new Date(file.mtime || Date.now());
+        const dosTime = ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
+        const dosDate = (((Math.max(1980, d.getFullYear()) - 1980) & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
+
+        const localHeader = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(localHeader.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true); // UTF-8 文件名标志
+        lv.setUint16(8, 0, true);      // STORE 无损直存
+        lv.setUint16(10, dosTime, true);
+        lv.setUint16(12, dosDate, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, size, true);
+        lv.setUint32(22, size, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lv.setUint16(28, 0, true);
+        localHeader.set(nameBytes, 30);
+
+        const centralHeader = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(centralHeader.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint16(12, dosTime, true);
+        cv.setUint16(14, dosDate, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, size, true);
+        cv.setUint32(24, size, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint16(30, 0, true);
+        cv.setUint16(32, 0, true);
+        cv.setUint16(34, 0, true);
+        cv.setUint16(36, 0, true);
+        cv.setUint32(38, 0, true);
+        cv.setUint32(42, offset, true);
+        centralHeader.set(nameBytes, 46);
+
+        localChunks.push(localHeader, rawBytes);
+        centralChunks.push(centralHeader);
+        offset += localHeader.byteLength + size;
+    }
+
+    let cdSize = 0;
+    for (const c of centralChunks) cdSize += c.byteLength;
+
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    const totalLen = offset + cdSize + 22;
+    const out = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const chunk of localChunks) {
+        out.set(chunk, pos);
+        pos += chunk.byteLength;
+    }
+    for (const chunk of centralChunks) {
+        out.set(chunk, pos);
+        pos += chunk.byteLength;
+    }
+    out.set(eocd, pos);
+    return out;
+}
+
+function openChatu8GalleryDB() {
+    return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined' || !indexedDB) {
+            reject(new Error('当前浏览器不支持 IndexedDB'));
+            return;
+        }
+        const req = indexedDB.open(CHATU8_GALLERY_DB_NAME, CHATU8_GALLERY_DB_VERSION);
+        req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(CHATU8_GALLERY_STORE_NAME)) {
+                db.createObjectStore(CHATU8_GALLERY_STORE_NAME, { keyPath: 'id' });
+            }
+        };
+        req.onsuccess = (ev) => resolve(ev.target.result);
+        req.onerror = () => {
+            const fallbackReq = indexedDB.open(CHATU8_GALLERY_DB_NAME);
+            fallbackReq.onsuccess = (ev2) => resolve(ev2.target.result);
+            fallbackReq.onerror = (ev2) => reject(ev2.target.error);
+        };
+    });
+}
+
+async function readGalleryIdbMetadataMap() {
+    let db = null;
+    try {
+        db = await openChatu8GalleryDB();
+        if (!db.objectStoreNames.contains(CHATU8_GALLERY_STORE_NAME)) return {};
+        const record = await new Promise((resolve, reject) => {
+            const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readonly');
+            const req = tx.objectStore(CHATU8_GALLERY_STORE_NAME).get(CHATU8_GALLERY_META_KEY);
+            req.onsuccess = (ev) => resolve(ev.target.result);
+            req.onerror = (ev) => reject(ev.target.error);
+        });
+        if (!record || !record.shuju) return {};
+        if (typeof record.shuju === 'string') {
+            return JSON.parse(record.shuju) || {};
+        }
+        if (typeof record.shuju === 'object') {
+            return record.shuju;
+        }
+        return {};
+    } catch (err) {
+        console.warn('[st-chatu8-lite] 读取图片缓存元数据失败:', err);
+        return {};
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+}
+
+/**
+ * 列出智绘姬全部缓存媒体元数据（合并酒馆服务端 jiuguanStorage 与 IndexedDB chatu8_gallery）
+ * 自动识别每一张图是「楼层当前展示定稿图」还是「同锚点重绘刷出的历史旧废稿」
+ */
+export async function listAllChatu8GalleryItems(chatu8Settings) {
+    const items = [];
+    const seenUuids = new Set();
+
+    const pushFromStorageMap = (storageMap, sourceType) => {
+        if (!storageMap || typeof storageMap !== 'object') return;
+        for (const [md5, entry] of Object.entries(storageMap)) {
+            if (!entry || !Array.isArray(entry.images) || entry.images.length === 0) continue;
+            const slotLen = entry.images.length;
+            const activeIdx = Number.isInteger(entry.index)
+                ? Math.max(0, Math.min(slotLen - 1, entry.index))
+                : slotLen - 1;
+
+            entry.images.forEach((img, idxInSlot) => {
+                if (!img || !img.uuid || seenUuids.has(img.uuid)) return;
+                seenUuids.add(img.uuid);
+                const isVideo = Boolean(img.isVideo);
+                const ext = String(img.format || (isVideo ? 'mp4' : 'png')).toLowerCase().replace(/^\./, '');
+                items.push({
+                    uuid: img.uuid,
+                    thumbnail_uuid: img.thumbnail_uuid || '',
+                    md5,
+                    timestamp: Number(img.date) || 0,
+                    source: sourceType, // 'server' | 'db'
+                    path: img.path || '',
+                    thumbnail_path: img.thumbnail_path || '',
+                    isVideo,
+                    ext: ext || (isVideo ? 'mp4' : 'png'),
+                    size: typeof img.size === 'number' ? img.size : null,
+                    thumbnail_size: typeof img.thumbnail_size === 'number' ? img.thumbnail_size : null,
+                    isCurrentInSlot: idxInSlot === activeIdx,
+                    slotCount: slotLen,
+                    genParams: img.genParams || null,
+                });
+            });
+        }
+    };
+
+    pushFromStorageMap(chatu8Settings?.jiuguanStorage, 'server');
+    const dbMeta = await readGalleryIdbMetadataMap();
+    pushFromStorageMap(dbMeta, 'db');
+
+    items.sort((a, b) => b.timestamp - a.timestamp);
+    return items;
+}
+
+/**
+ * 读取单条缓存媒体的二进制 Blob（preferThumbnail=true 用于网格快速缩略图，preferThumbnail=false 严格读取 100% 无损原图）
+ */
+export async function readChatu8GalleryMediaBlob(item, { preferThumbnail = false } = {}) {
+    if (!item) return null;
+    const defaultMime = item.isVideo ? 'video/mp4' : `image/${item.ext === 'jpg' ? 'jpeg' : (item.ext || 'png')}`;
+
+    if (item.source === 'server' && typeof fetch === 'function') {
+        const primaryPath = preferThumbnail ? (item.thumbnail_path || item.path) : item.path;
+        const fallbackPath = preferThumbnail && item.thumbnail_path && item.path !== item.thumbnail_path ? item.path : '';
+        for (const p of [primaryPath, fallbackPath]) {
+            if (!p) continue;
+            try {
+                const res = await fetch(p);
+                if (res.ok) {
+                    return await res.blob();
+                }
+            } catch {
+                // fallback
+            }
+        }
+    }
+
+    let db = null;
+    try {
+        db = await openChatu8GalleryDB();
+        if (!db.objectStoreNames.contains(CHATU8_GALLERY_STORE_NAME)) return null;
+
+        const readKey = (key) =>
+            new Promise((resolve, reject) => {
+                const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readonly');
+                const req = tx.objectStore(CHATU8_GALLERY_STORE_NAME).get(key);
+                req.onsuccess = (ev) => resolve(ev.target.result);
+                req.onerror = (ev) => reject(ev.target.error);
+            });
+
+        const primaryId = preferThumbnail ? (item.thumbnail_uuid || item.uuid) : item.uuid;
+        let rec = primaryId ? await readKey(primaryId) : null;
+        if ((!rec || !rec.data) && preferThumbnail && item.uuid && item.uuid !== primaryId) {
+            rec = await readKey(item.uuid);
+        }
+        if (!rec || rec.data === undefined || rec.data === null) return null;
+
+        const raw = rec.data;
+        if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+            return raw.type ? raw : new Blob([raw], { type: defaultMime });
+        }
+        if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+            const buf = raw instanceof ArrayBuffer
+                ? raw
+                : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+            return new Blob([buf], { type: defaultMime });
+        }
+        if (typeof raw === 'string') {
+            const payload = dataUrlToImageRecordPayload(raw);
+            if (payload) {
+                return new Blob([payload.arrayBuffer], { type: payload.mimeType || defaultMime });
+            }
+        }
+        return null;
+    } catch (err) {
+        console.warn(`[st-chatu8-lite] 读取缓存媒体 ${item.uuid} 失败:`, err);
+        return null;
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+}
+
+/**
+ * 跨页批量永久删除选中的缓存图片（同时清理酒馆服务端文件与 IndexedDB 原图/缩略图及元数据索引）
+ */
+export async function deleteChatu8GalleryItemsByUuids(
+    uuids,
+    { chatu8Settings, getRequestHeaders, saveAllSettings, onProgress } = {},
+) {
+    const targetSet = new Set((uuids || []).filter(Boolean));
+    if (!targetSet.size) return { deletedCount: 0 };
+
+    let removedCount = 0;
+    const serverPathsToDelete = [];
+
+    // 1. 清理酒馆服务端 jiuguanStorage 注册表并收集待删文件路径
+    const serverStorage = chatu8Settings?.jiuguanStorage;
+    if (serverStorage && typeof serverStorage === 'object') {
+        let serverTouched = false;
+        for (const [md5, entry] of Object.entries(serverStorage)) {
+            if (!entry || !Array.isArray(entry.images)) continue;
+            for (let i = entry.images.length - 1; i >= 0; i--) {
+                const img = entry.images[i];
+                if (img && targetSet.has(img.uuid)) {
+                    entry.images.splice(i, 1);
+                    removedCount++;
+                    serverTouched = true;
+                    if (img.path) serverPathsToDelete.push(img.path);
+                    if (img.thumbnail_path) serverPathsToDelete.push(img.thumbnail_path);
+                }
+            }
+            if (entry.images.length === 0) {
+                delete serverStorage[md5];
+                if (typeof window !== 'undefined' && window.imagesid && window.imagesid[md5]) {
+                    delete window.imagesid[md5];
+                }
+            } else {
+                if (entry.index >= entry.images.length) {
+                    entry.index = entry.images.length - 1;
+                }
+                if (typeof window !== 'undefined' && window.imagesid && window.imagesid[md5]) {
+                    const dates = entry.images.map((im) => im.date).filter(Boolean);
+                    if (dates.length > 0) window.imagesid[md5] = Math.max(...dates);
+                    else delete window.imagesid[md5];
+                }
+            }
+        }
+
+        if (serverPathsToDelete.length > 0 && typeof fetch === 'function') {
+            const headers = typeof getRequestHeaders === 'function'
+                ? getRequestHeaders()
+                : { 'Content-Type': 'application/json' };
+            const batchSize = 6;
+            for (let i = 0; i < serverPathsToDelete.length; i += batchSize) {
+                const slice = serverPathsToDelete.slice(i, i + batchSize);
+                await Promise.all(
+                    slice.map((p) =>
+                        fetch('/api/images/delete', {
+                            method: 'POST',
+                            headers,
+                            body: JSON.stringify({ path: p }),
+                        }).catch(() => null),
+                    ),
+                );
+                onProgress?.(Math.min(serverPathsToDelete.length, i + slice.length), serverPathsToDelete.length + targetSet.size);
+            }
+        }
+
+        if (serverTouched && typeof saveAllSettings === 'function') {
+            await saveAllSettings();
+        }
+    }
+
+    // 2. 清理 IndexedDB chatu8_gallery -> tupianhuancun（原图 + 缩略图 + tupianshuju 元数据）
+    let db = null;
+    try {
+        db = await openChatu8GalleryDB();
+        if (db.objectStoreNames.contains(CHATU8_GALLERY_STORE_NAME)) {
+            const metaRecord = await new Promise((resolve, reject) => {
+                const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readonly');
+                const req = tx.objectStore(CHATU8_GALLERY_STORE_NAME).get(CHATU8_GALLERY_META_KEY);
+                req.onsuccess = (ev) => resolve(ev.target.result);
+                req.onerror = (ev) => reject(ev.target.error);
+            });
+
+            const metadata = metaRecord?.shuju
+                ? (typeof metaRecord.shuju === 'string' ? JSON.parse(metaRecord.shuju) : metaRecord.shuju)
+                : {};
+            let metaChanged = false;
+            const idbKeysToDelete = new Set();
+
+            for (const [md5, entry] of Object.entries(metadata)) {
+                if (!entry || !Array.isArray(entry.images)) continue;
+                for (let i = entry.images.length - 1; i >= 0; i--) {
+                    const img = entry.images[i];
+                    if (img && targetSet.has(img.uuid)) {
+                        entry.images.splice(i, 1);
+                        idbKeysToDelete.add(img.uuid);
+                        if (img.thumbnail_uuid) idbKeysToDelete.add(img.thumbnail_uuid);
+                        removedCount++;
+                        metaChanged = true;
+                    }
+                }
+                if (entry.images.length === 0) {
+                    delete metadata[md5];
+                    if (typeof window !== 'undefined' && window.imagesid && window.imagesid[md5]) {
+                        delete window.imagesid[md5];
+                    }
+                } else {
+                    if (entry.index >= entry.images.length) {
+                        entry.index = entry.images.length - 1;
+                    }
+                    if (typeof window !== 'undefined' && window.imagesid && window.imagesid[md5]) {
+                        const dates = entry.images.map((im) => im.date).filter(Boolean);
+                        if (dates.length > 0) window.imagesid[md5] = Math.max(...dates);
+                        else delete window.imagesid[md5];
+                    }
+                }
+            }
+
+            if (idbKeysToDelete.size > 0 || metaChanged) {
+                const keyArr = [...idbKeysToDelete];
+                const chunkLen = 160;
+                for (let i = 0; i < keyArr.length; i += chunkLen) {
+                    const part = keyArr.slice(i, i + chunkLen);
+                    await new Promise((resolve, reject) => {
+                        const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readwrite');
+                        const store = tx.objectStore(CHATU8_GALLERY_STORE_NAME);
+                        for (const k of part) store.delete(k);
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = (ev) => reject(ev.target.error);
+                    });
+                    onProgress?.(Math.min(keyArr.length, i + part.length), keyArr.length);
+                }
+
+                if (metaChanged) {
+                    await new Promise((resolve, reject) => {
+                        const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readwrite');
+                        tx.objectStore(CHATU8_GALLERY_STORE_NAME).put({
+                            id: CHATU8_GALLERY_META_KEY,
+                            shuju: JSON.stringify(metadata),
+                        });
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = (ev) => reject(ev.target.error);
+                    });
+                }
+            }
+        }
+    } catch (err) {
+        console.error('[st-chatu8-lite] 从 IndexedDB 批量删除缓存图片失败:', err);
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+
+    return { deletedCount: removedCount };
+}
+
+/**
+ * 补算早期未记录字节大小的缓存条目并写回元数据
+ */
+async function recalculateMissingGallerySizes(chatu8Settings, saveAllSettings) {
+    let updated = 0;
+    let db = null;
+    try {
+        db = await openChatu8GalleryDB();
+        if (db.objectStoreNames.contains(CHATU8_GALLERY_STORE_NAME)) {
+            const metaRecord = await new Promise((resolve, reject) => {
+                const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readonly');
+                const req = tx.objectStore(CHATU8_GALLERY_STORE_NAME).get(CHATU8_GALLERY_META_KEY);
+                req.onsuccess = (ev) => resolve(ev.target.result);
+                req.onerror = (ev) => reject(ev.target.error);
+            });
+            const metadata = metaRecord?.shuju
+                ? (typeof metaRecord.shuju === 'string' ? JSON.parse(metaRecord.shuju) : metaRecord.shuju)
+                : {};
+            let metaTouched = false;
+
+            for (const entry of Object.values(metadata)) {
+                if (!entry || !Array.isArray(entry.images)) continue;
+                for (const img of entry.images) {
+                    if (!img?.uuid || typeof img.size === 'number') continue;
+                    const rec = await new Promise((resolve) => {
+                        const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readonly');
+                        const req = tx.objectStore(CHATU8_GALLERY_STORE_NAME).get(img.uuid);
+                        req.onsuccess = (ev) => resolve(ev.target.result);
+                        req.onerror = () => resolve(null);
+                    });
+                    const raw = rec?.data;
+                    const byteLen = raw instanceof Blob
+                        ? raw.size
+                        : (raw?.byteLength ?? 0);
+                    if (byteLen > 0) {
+                        img.size = byteLen;
+                        metaTouched = true;
+                        updated++;
+                    }
+                }
+            }
+
+            if (metaTouched) {
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction([CHATU8_GALLERY_STORE_NAME], 'readwrite');
+                    tx.objectStore(CHATU8_GALLERY_STORE_NAME).put({
+                        id: CHATU8_GALLERY_META_KEY,
+                        shuju: JSON.stringify(metadata),
+                    });
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = (ev) => reject(ev.target.error);
+                });
+            }
+        }
+    } catch (err) {
+        console.warn('[st-chatu8-lite] 补算缓存大小异常:', err);
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+
+    if (saveAllSettings && updated > 0) {
+        await saveAllSettings();
+    }
+    return updated;
+}
+
+function formatShortTimestamp(ts) {
+    if (!ts) return '未知时间';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '未知时间';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatExportFileStamp(ts) {
+    const d = new Date(ts || Date.now());
+    if (Number.isNaN(d.getTime())) return '00000000_000000';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
 // ============================================================================
@@ -1235,12 +1927,15 @@ export async function exportDesensitizedBundle({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.2.7',
+    pluginVersion = '1.2.8',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
     syncParaSettingsUI,
     applyNavFilterClass,
+    syncFloatingBall,
+    onTabChange,
+    getRequestHeaders,
     bindOverlayVisualViewport,
 }) {
     const existing = document.querySelector('.st-chatu8-lite-overlay');
@@ -1251,6 +1946,31 @@ export function openChatu8LiteHub({
     let pendingImportBundle = null;
     let charLiveSyncTimer = null;
     let naiLiveSyncTimer = null;
+
+    // 跨页图片缓存批量管理持久状态（翻页绝不丢失已选勾选项）
+    const cacheViewState = {
+        allItems: [],
+        loadedOnce: false,
+        selectedUuids: new Set(),
+        timeFilter: 'all',     // 'all' | 'today' | 'older3d' | 'older7d' | 'older30d'
+        statusFilter: 'all',   // 'all' | 'drafts' | 'active' | 'video' | 'db' | 'server'
+        pageSize: 24,
+        page: 1,
+        tapToSelect: false,
+        lastClickedIdx: -1,
+        activeObjectUrls: [],
+    };
+
+    const revokeCacheThumbUrls = () => {
+        for (const u of cacheViewState.activeObjectUrls) {
+            try {
+                URL.revokeObjectURL(u);
+            } catch {
+                // ignore
+            }
+        }
+        cacheViewState.activeObjectUrls = [];
+    };
 
     const stopNaiLiveSync = () => {
         if (naiLiveSyncTimer) {
@@ -1294,6 +2014,7 @@ export function openChatu8LiteHub({
             <button type="button" class="st-chatu8-lite-tab" data-tab="character">👥 角色与服装</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="llm">🤖 LLM 生词</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="regex">🧹 正则与触发</button>
+            <button type="button" class="st-chatu8-lite-tab" data-tab="cache">🗂️ 图片缓存</button>
         </div>
 
         <div class="st-chatu8-para-modal-body st-chatu8-lite-body">
@@ -1327,6 +2048,7 @@ export function openChatu8LiteHub({
 
     const closeModal = () => {
         stopCharLiveSync();
+        revokeCacheThumbUrls();
         unbindViewport();
         document.body.classList.remove('st-chatu8-lite-open');
         document.body.classList.remove('st-chatu8-lite-bg-sync');
@@ -1363,6 +2085,7 @@ export function openChatu8LiteHub({
             character: 'character',
             llm: 'llm',
             regex: 'regex',
+            cache: 'image-cache',
         };
         const target = mapTab[currentTab] || 'novelai';
         closeModal();
@@ -1374,6 +2097,7 @@ export function openChatu8LiteHub({
             const nextTab = btn.dataset.tab;
             if (!nextTab || nextTab === currentTab) return;
             currentTab = nextTab;
+            onTabChange?.(currentTab);
             modal.querySelectorAll('.st-chatu8-lite-tab').forEach((b) => {
                 b.classList.toggle('active', b.dataset.tab === currentTab);
             });
@@ -1561,14 +2285,19 @@ export function openChatu8LiteHub({
                         <input type="checkbox" data-exp-mod="para" checked />
                         <span>包含段落生图助手配置</span>
                     </label>
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-exp-opt="stripHeavyMedia" />
-                        <span>剔除角色/服装/画风预览图（默认不勾，自动从数据库打包全部预览立绘）</span>
-                    </label>
                     <label class="st-chatu8-para-option" style="grid-column: 1 / -1;">
                         <input type="checkbox" data-exp-opt="scrubCustomUrls" />
                         <span>同时清空自定义反代/LLM 接口网址（私人自建反代建议勾选；公共接口不勾选可让群友免填网址只填 Key）</span>
                     </label>
+                </div>
+
+                <div class="st-chatu8-lite-field" style="margin-bottom:6px;">
+                    <label>预览立绘导出体积策略（默认自动压缩为清晰缩略预览图，几十个角色也仅几 MB）</label>
+                    <select class="st-chatu8-lite-select" data-exp-opt="previewImageMode">
+                        <option value="compressed" selected>🪶 轻量缩略预览图（默认推荐 · 体积缩小约 95%，够清晰看立绘样子）</option>
+                        <option value="original">🖼️ 无损高清原图（保留原分辨率，角色多时分享包体积很大）</option>
+                        <option value="none">🚫 不导出任何预览图（仅导出纯文本设定，体积最小）</option>
+                    </select>
                 </div>
 
                 <div class="st-chatu8-lite-secret-row" style="margin-top:6px;">
@@ -1581,14 +2310,15 @@ export function openChatu8LiteHub({
             </div>
 
             <div class="st-chatu8-lite-card">
-                <div class="st-chatu8-lite-row-between">
-                    <div>
-                        <div class="st-chatu8-lite-card-title">✨ 界面精简增强</div>
-                        <div class="st-chatu8-lite-card-desc">即使打开原版智绘姬后台，也自动隐藏 SD / ComfyUI / RunningHub / 视频 / Banana 等无关页签</div>
-                    </div>
+                <div class="st-chatu8-lite-card-title">✨ 快捷悬浮窗与界面净化</div>
+                <div class="st-chatu8-para-options-grid" style="margin-top:6px;padding:4px 2px 0;">
+                    <label class="st-chatu8-para-option">
+                        <input type="checkbox" data-field="floating-ball-enabled" ${paraSettings.floatingBallEnabled !== false ? 'checked' : ''} />
+                        <span>启用屏幕快捷悬浮球（可自由拖动，一点即开本面板）</span>
+                    </label>
                     <label class="st-chatu8-para-option">
                         <input type="checkbox" data-field="hide-complex-tabs" ${paraSettings.hideComplexChatu8Tabs ? 'checked' : ''} />
-                        <span>隐藏原版非 NAI 页签</span>
+                        <span>隐藏原版智绘姬中 SD / ComfyUI / 视频等无关菜单</span>
                     </label>
                 </div>
             </div>
@@ -1639,6 +2369,13 @@ export function openChatu8LiteHub({
             await refreshFooterStatus();
         });
 
+        bodyEl.querySelector('[data-field="floating-ball-enabled"]')?.addEventListener('change', async (e) => {
+            paraSettings.floatingBallEnabled = e.target.checked;
+            syncFloatingBall?.();
+            syncParaSettingsUI?.();
+            await saveAllSettings();
+        });
+
         bodyEl.querySelector('[data-field="hide-complex-tabs"]')?.addEventListener('change', async (e) => {
             paraSettings.hideComplexChatu8Tabs = e.target.checked;
             applyNavFilterClass?.();
@@ -1650,7 +2387,7 @@ export function openChatu8LiteHub({
             const btn = e.currentTarget;
             const origHtml = btn.innerHTML;
             btn.disabled = true;
-            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>正在打包配置与预览图...</span>';
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>正在压缩预览图并打包...</span>';
             try {
                 const includeModules = {
                     nai: bodyEl.querySelector('[data-exp-mod="nai"]').checked,
@@ -1659,7 +2396,7 @@ export function openChatu8LiteHub({
                     regex: bodyEl.querySelector('[data-exp-mod="regex"]').checked,
                     para: bodyEl.querySelector('[data-exp-mod="para"]').checked,
                 };
-                const stripHeavyMedia = bodyEl.querySelector('[data-exp-opt="stripHeavyMedia"]').checked;
+                const previewImageMode = bodyEl.querySelector('[data-exp-opt="previewImageMode"]')?.value || 'compressed';
                 const scrubCustomUrls = bodyEl.querySelector('[data-exp-opt="scrubCustomUrls"]').checked;
                 const shareNote = bodyEl.querySelector('[data-field="exp-note"]').value;
 
@@ -1668,7 +2405,7 @@ export function openChatu8LiteHub({
                     getParaSettings,
                     pluginVersion,
                     scrubCustomUrls,
-                    stripHeavyMedia,
+                    previewImageMode,
                     includeModules,
                     shareNote,
                 });
@@ -2359,7 +3096,7 @@ export function openChatu8LiteHub({
     function startCharacterLiveSync() {
         stopCharLiveSync();
 
-        const syncPhotoDom = (backendImgId, liteImgRole, litePlaceholderRole) => {
+        const syncPhotoDom = (kind, backendImgId, presetSelectBind, liteImgRole, litePlaceholderRole) => {
             const liteImg = bodyEl.querySelector(`[data-role="${liteImgRole}"]`);
             const litePh = bodyEl.querySelector(`[data-role="${litePlaceholderRole}"]`);
             if (!liteImg || !litePh) return;
@@ -2380,6 +3117,31 @@ export function openChatu8LiteHub({
                 }
                 liteImg.style.display = 'none';
                 litePh.style.display = 'flex';
+            }
+
+            const presetName = bodyEl.querySelector(`[data-char-bind="${presetSelectBind}"]`)?.value || '';
+            const gallery = getPresetPhotoGalleryInfo(kind, presetName, getChatu8Settings());
+            const total = gallery.imageIds.length || (state.hasImage ? 1 : 0);
+            const cur = total > 0 ? Math.min(total, gallery.currentIndex + 1) : 0;
+
+            const countBadge = bodyEl.querySelector(`[data-role="lite-${kind}-photo-count"]`);
+            if (countBadge) {
+                countBadge.style.display = total > 0 ? 'inline-flex' : 'none';
+                countBadge.textContent = `${cur} / ${total}`;
+            }
+            const prevBtn = bodyEl.querySelector(`[data-photo-nav="${kind}:prev"]`);
+            const nextBtn = bodyEl.querySelector(`[data-photo-nav="${kind}:next"]`);
+            if (prevBtn) {
+                prevBtn.style.display = total > 1 ? 'inline-flex' : 'none';
+                prevBtn.disabled = cur <= 1;
+            }
+            if (nextBtn) {
+                nextBtn.style.display = total > 1 ? 'inline-flex' : 'none';
+                nextBtn.disabled = cur >= total;
+            }
+            const delBtn = bodyEl.querySelector(`[data-photo-inline-del="${kind}"]`);
+            if (delBtn) {
+                delBtn.style.display = total > 0 ? 'inline-flex' : 'none';
             }
         };
 
@@ -2415,7 +3177,7 @@ export function openChatu8LiteHub({
                         return;
                     }
                 }
-                syncPhotoDom('char_photo_preview', 'lite-char-photo-img', 'lite-char-photo-empty');
+                syncPhotoDom('char', 'char_photo_preview', 'character_preset_id', 'lite-char-photo-img', 'lite-char-photo-empty');
             } else if (currentCharSubTab === 'outfit') {
                 const backendSel = document.getElementById('outfit_preset_id');
                 const liteSel = bodyEl.querySelector('[data-char-bind="outfit_preset_id"]');
@@ -2425,7 +3187,7 @@ export function openChatu8LiteHub({
                         return;
                     }
                 }
-                syncPhotoDom('outfit_photo_preview', 'lite-outfit-photo-img', 'lite-outfit-photo-empty');
+                syncPhotoDom('outfit', 'outfit_photo_preview', 'outfit_preset_id', 'lite-outfit-photo-img', 'lite-outfit-photo-empty');
             }
 
             // 2. 实时同步生图 / AI 生成提示词 / 翻译按钮的忙碌禁用状态与进度文字
@@ -2537,6 +3299,13 @@ export function openChatu8LiteHub({
             return;
         }
 
+        const charGallery = getPresetPhotoGalleryInfo('char', snap.charPreset.value, getChatu8Settings());
+        const outfitGallery = getPresetPhotoGalleryInfo('outfit', snap.outfitPreset.value, getChatu8Settings());
+        const charPhotoTotal = charGallery.imageIds.length || (snap.charPhoto.hasImage ? 1 : 0);
+        const charPhotoCur = charPhotoTotal > 0 ? Math.min(charPhotoTotal, charGallery.currentIndex + 1) : 0;
+        const outfitPhotoTotal = outfitGallery.imageIds.length || (snap.outfitPhoto.hasImage ? 1 : 0);
+        const outfitPhotoCur = outfitPhotoTotal > 0 ? Math.min(outfitPhotoTotal, outfitGallery.currentIndex + 1) : 0;
+
         const charOutfitCandidates = collectTagCandidates(snap.charOutfitSelector, snap.outfitPreset);
         const enableCharCandidates = collectTagCandidates(snap.enableCharSelector, snap.charPreset);
         const commonCharCandidates = collectTagCandidates(snap.commonCharSelector, snap.charPreset);
@@ -2572,7 +3341,8 @@ export function openChatu8LiteHub({
                     <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">🖼️ 角色预览图 &amp; 手动生图测试</div>
                     <div class="st-chatu8-lite-photo-layout">
                         <div class="st-chatu8-lite-photo-col">
-                            <div class="st-chatu8-lite-photo-box" data-role="lite-char-photo-zoom" title="点击放大查看预览图">
+                            <div class="st-chatu8-lite-photo-box" data-role="lite-char-photo-zoom" title="点击全屏查看 / 左右滑动切换多张预览图">
+                                <button type="button" class="st-chatu8-lite-photo-nav prev" data-photo-nav="char:prev" style="display:${charPhotoTotal > 1 ? 'inline-flex' : 'none'};" ${charPhotoCur <= 1 ? 'disabled' : ''} title="上一张">&lsaquo;</button>
                                 <img
                                     data-role="lite-char-photo-img"
                                     data-synced-src="${snap.charPhoto.hasImage ? escapeHtml(snap.charPhoto.src) : ''}"
@@ -2580,6 +3350,8 @@ export function openChatu8LiteHub({
                                     style="display:${snap.charPhoto.hasImage ? 'block' : 'none'};"
                                     alt="角色预览图"
                                 />
+                                <button type="button" class="st-chatu8-lite-photo-nav next" data-photo-nav="char:next" style="display:${charPhotoTotal > 1 ? 'inline-flex' : 'none'};" ${charPhotoCur >= charPhotoTotal ? 'disabled' : ''} title="下一张">&rsaquo;</button>
+                                <span class="st-chatu8-lite-photo-count" data-role="lite-char-photo-count" style="display:${charPhotoTotal > 0 ? 'inline-flex' : 'none'};">${charPhotoCur} / ${charPhotoTotal}</span>
                                 <div class="st-chatu8-lite-photo-empty" data-role="lite-char-photo-empty" style="display:${snap.charPhoto.hasImage ? 'none' : 'flex'};">
                                     <i class="fa-solid fa-image"></i>
                                     <span>暂无角色预览图</span>
@@ -2587,7 +3359,10 @@ export function openChatu8LiteHub({
                             </div>
                             <div class="st-chatu8-lite-photo-subbtns">
                                 <button type="button" class="st-chatu8-para-mini-btn" data-char-click="char_photo_upload" data-skip-flush="1">
-                                    <i class="fa-solid fa-upload"></i> 上传照片
+                                    <i class="fa-solid fa-upload"></i> 上传
+                                </button>
+                                <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-photo-inline-del="char" style="display:${charPhotoTotal > 0 ? 'inline-flex' : 'none'};" title="删除当前这张角色预览图">
+                                    <i class="fa-solid fa-trash-can"></i> 删图
                                 </button>
                                 <label class="st-chatu8-para-option" title="生图请求时将此照片发给多模态 LLM 参考">
                                     <input type="checkbox" data-char-bind="char_send_photo" ${snap.charSendPhoto ? 'checked' : ''} />
@@ -2737,7 +3512,8 @@ export function openChatu8LiteHub({
                     <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">🖼️ 服装预览图 &amp; 手动生图测试</div>
                     <div class="st-chatu8-lite-photo-layout">
                         <div class="st-chatu8-lite-photo-col">
-                            <div class="st-chatu8-lite-photo-box" data-role="lite-outfit-photo-zoom" title="点击放大查看服装预览图">
+                            <div class="st-chatu8-lite-photo-box" data-role="lite-outfit-photo-zoom" title="点击全屏查看 / 左右滑动切换多张预览图">
+                                <button type="button" class="st-chatu8-lite-photo-nav prev" data-photo-nav="outfit:prev" style="display:${outfitPhotoTotal > 1 ? 'inline-flex' : 'none'};" ${outfitPhotoCur <= 1 ? 'disabled' : ''} title="上一张">&lsaquo;</button>
                                 <img
                                     data-role="lite-outfit-photo-img"
                                     data-synced-src="${snap.outfitPhoto.hasImage ? escapeHtml(snap.outfitPhoto.src) : ''}"
@@ -2745,6 +3521,8 @@ export function openChatu8LiteHub({
                                     style="display:${snap.outfitPhoto.hasImage ? 'block' : 'none'};"
                                     alt="服装预览图"
                                 />
+                                <button type="button" class="st-chatu8-lite-photo-nav next" data-photo-nav="outfit:next" style="display:${outfitPhotoTotal > 1 ? 'inline-flex' : 'none'};" ${outfitPhotoCur >= outfitPhotoTotal ? 'disabled' : ''} title="下一张">&rsaquo;</button>
+                                <span class="st-chatu8-lite-photo-count" data-role="lite-outfit-photo-count" style="display:${outfitPhotoTotal > 0 ? 'inline-flex' : 'none'};">${outfitPhotoCur} / ${outfitPhotoTotal}</span>
                                 <div class="st-chatu8-lite-photo-empty" data-role="lite-outfit-photo-empty" style="display:${snap.outfitPhoto.hasImage ? 'none' : 'flex'};">
                                     <i class="fa-solid fa-shirt"></i>
                                     <span>暂无服装预览图</span>
@@ -2752,7 +3530,10 @@ export function openChatu8LiteHub({
                             </div>
                             <div class="st-chatu8-lite-photo-subbtns">
                                 <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_photo_upload" data-skip-flush="1">
-                                    <i class="fa-solid fa-upload"></i> 上传照片
+                                    <i class="fa-solid fa-upload"></i> 上传
+                                </button>
+                                <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-photo-inline-del="outfit" style="display:${outfitPhotoTotal > 0 ? 'inline-flex' : 'none'};" title="删除当前这张服装预览图">
+                                    <i class="fa-solid fa-trash-can"></i> 删图
                                 </button>
                                 <label class="st-chatu8-para-option">
                                     <input type="checkbox" data-char-bind="outfit_send_photo" ${snap.outfitSendPhoto ? 'checked' : ''} />
@@ -2921,21 +3702,393 @@ export function openChatu8LiteHub({
             ` : ''}
         `;
 
-        // 点击角色/服装预览图放大查看
-        bodyEl.querySelector('[data-role="lite-char-photo-zoom"]')?.addEventListener('click', () => {
-            const img = bodyEl.querySelector('[data-role="lite-char-photo-img"]');
-            if (img && img.style.display !== 'none' && img.getAttribute('src')) {
-                const name = bodyEl.querySelector('[data-char-bind="char_nameCN"]')?.value || '角色预览图';
-                openPhotoLightbox(img.src, name);
+        // 多张预览图切换、顺序调整、删除与全屏左右滑动查看器
+        const getActivePresetNameForKind = (kind) => {
+            const bindId = kind === 'char' ? 'character_preset_id' : 'outfit_preset_id';
+            return bodyEl.querySelector(`[data-char-bind="${bindId}"]`)?.value || '';
+        };
+
+        const syncSinglePhotoToDom = async (kind, presetName) => {
+            const chatu8 = getChatu8Settings();
+            const info = getPresetPhotoGalleryInfo(kind, presetName, chatu8);
+            const backendImgId = kind === 'char' ? 'char_photo_preview' : 'outfit_photo_preview';
+            const backendPhId = kind === 'char' ? 'char_photo_placeholder' : 'outfit_photo_placeholder';
+            const liteImgRole = kind === 'char' ? 'lite-char-photo-img' : 'lite-outfit-photo-img';
+            const litePhRole = kind === 'char' ? 'lite-char-photo-empty' : 'lite-outfit-photo-empty';
+
+            let dataUrl = '';
+            const activeId = info.imageIds[info.currentIndex] || '';
+            if (activeId) {
+                const map = await exportChatu8ConfigImages([activeId], chatu8);
+                dataUrl = map[activeId] || '';
             }
-        });
-        bodyEl.querySelector('[data-role="lite-outfit-photo-zoom"]')?.addEventListener('click', () => {
-            const img = bodyEl.querySelector('[data-role="lite-outfit-photo-img"]');
-            if (img && img.style.display !== 'none' && img.getAttribute('src')) {
-                const name = bodyEl.querySelector('[data-char-bind="outfit_nameCN"]')?.value || '服装预览图';
-                openPhotoLightbox(img.src, name);
+
+            await withChatu8BackendTab('character', () => {
+                const bImg = document.getElementById(backendImgId);
+                const bPh = document.getElementById(backendPhId);
+                if (bImg && bPh) {
+                    if (dataUrl) {
+                        bImg.src = dataUrl;
+                        bImg.style.display = 'block';
+                        bPh.style.display = 'none';
+                    } else {
+                        bImg.removeAttribute('src');
+                        bImg.style.display = 'none';
+                        bPh.style.display = 'flex';
+                    }
+                }
+                if (kind === 'char' && info.preset) {
+                    const mediaObj = Array.isArray(info.preset.photoMedia)
+                        ? info.preset.photoMedia.find((m) => m && m.id === activeId)
+                        : null;
+                    const descVal = mediaObj?.description || '';
+                    const bDesc = document.getElementById('char_photo_description');
+                    if (bDesc) bDesc.value = descVal;
+                    const lDesc = bodyEl.querySelector('[data-char-bind="char_photo_description"]');
+                    if (lDesc && document.activeElement !== lDesc) lDesc.value = descVal;
+                }
+            });
+
+            const lImg = bodyEl.querySelector(`[data-role="${liteImgRole}"]`);
+            const lPh = bodyEl.querySelector(`[data-role="${litePhRole}"]`);
+            if (lImg && lPh) {
+                if (dataUrl) {
+                    lImg.src = dataUrl;
+                    lImg.dataset.syncedSrc = dataUrl;
+                    lImg.style.display = 'block';
+                    lPh.style.display = 'none';
+                } else {
+                    lImg.removeAttribute('src');
+                    lImg.dataset.syncedSrc = '';
+                    lImg.style.display = 'none';
+                    lPh.style.display = 'flex';
+                }
             }
+
+            const total = info.imageIds.length;
+            const cur = total > 0 ? info.currentIndex + 1 : 0;
+            const countBadge = bodyEl.querySelector(`[data-role="lite-${kind}-photo-count"]`);
+            if (countBadge) {
+                countBadge.style.display = total > 0 ? 'inline-flex' : 'none';
+                countBadge.textContent = `${cur} / ${total}`;
+            }
+            const prevBtn = bodyEl.querySelector(`[data-photo-nav="${kind}:prev"]`);
+            const nextBtn = bodyEl.querySelector(`[data-photo-nav="${kind}:next"]`);
+            if (prevBtn) {
+                prevBtn.style.display = total > 1 ? 'inline-flex' : 'none';
+                prevBtn.disabled = cur <= 1;
+            }
+            if (nextBtn) {
+                nextBtn.style.display = total > 1 ? 'inline-flex' : 'none';
+                nextBtn.disabled = cur >= total;
+            }
+            const delBtn = bodyEl.querySelector(`[data-photo-inline-del="${kind}"]`);
+            if (delBtn) {
+                delBtn.style.display = total > 0 ? 'inline-flex' : 'none';
+            }
+
+            return { info, dataUrl };
+        };
+
+        const commitPresetPhotoOrderAndSelection = async (kind, presetName, nextIds, nextIndex) => {
+            const chatu8 = getChatu8Settings();
+            const { preset } = getPresetPhotoGalleryInfo(kind, presetName, chatu8);
+            if (!preset) return { info: { imageIds: [], currentIndex: 0 }, dataUrl: '' };
+
+            const safeIdx = nextIds.length > 0 ? Math.max(0, Math.min(nextIds.length - 1, nextIndex)) : 0;
+            preset.photoImageIds = [...nextIds];
+            preset.selectedPhotoIndex = safeIdx;
+
+            if (kind === 'char') {
+                const oldMediaMap = new Map();
+                if (Array.isArray(preset.photoMedia)) {
+                    for (const item of preset.photoMedia) {
+                        if (item?.id) oldMediaMap.set(item.id, item);
+                    }
+                }
+                preset.photoMedia = nextIds.map((id) => oldMediaMap.get(id) || { id, description: '' });
+                preset.selectedPhotoId = nextIds[safeIdx] || null;
+            }
+
+            await saveAllSettings();
+            return await syncSinglePhotoToDom(kind, presetName);
+        };
+
+        const stepInlinePhoto = async (kind, delta) => {
+            const presetName = getActivePresetNameForKind(kind);
+            const info = getPresetPhotoGalleryInfo(kind, presetName, getChatu8Settings());
+            if (info.imageIds.length <= 1) return;
+            const targetIdx = info.currentIndex + delta;
+            if (targetIdx < 0 || targetIdx >= info.imageIds.length) return;
+            await commitPresetPhotoOrderAndSelection(kind, presetName, info.imageIds, targetIdx);
+        };
+
+        const deleteCurrentInlinePhoto = async (kind) => {
+            const presetName = getActivePresetNameForKind(kind);
+            const chatu8 = getChatu8Settings();
+            const info = getPresetPhotoGalleryInfo(kind, presetName, chatu8);
+            if (!info.imageIds.length) return false;
+            if (!window.confirm('确定要删除当前这张预览图吗？此操作不可撤销。')) return false;
+
+            const delId = info.imageIds[info.currentIndex];
+            await deleteChatu8ConfigImageById(delId, chatu8);
+            const nextIds = info.imageIds.filter((_, i) => i !== info.currentIndex);
+            const nextIdx = Math.min(info.currentIndex, Math.max(0, nextIds.length - 1));
+            await commitPresetPhotoOrderAndSelection(kind, presetName, nextIds, nextIdx);
+            toastr.success('已删除该预览图', '预览图管理');
+            return true;
+        };
+
+        const openInteractivePhotoViewer = async (kind) => {
+            const presetName = getActivePresetNameForKind(kind);
+            const chatu8 = getChatu8Settings();
+            let { imageIds, currentIndex } = getPresetPhotoGalleryInfo(kind, presetName, chatu8);
+            const liteImgRole = kind === 'char' ? 'lite-char-photo-img' : 'lite-outfit-photo-img';
+            const fallbackSrc = bodyEl.querySelector(`[data-role="${liteImgRole}"]`)?.getAttribute('src') || '';
+            if (!imageIds.length && !fallbackSrc) return;
+
+            const displayTitle =
+                (kind === 'char'
+                    ? bodyEl.querySelector('[data-char-bind="char_nameCN"]')?.value
+                    : bodyEl.querySelector('[data-char-bind="outfit_nameCN"]')?.value) ||
+                presetName ||
+                (kind === 'char' ? '角色预览图' : '服装预览图');
+
+            document.querySelector('.st-chatu8-lite-lightbox')?.remove();
+            const box = document.createElement('div');
+            box.className = 'st-chatu8-lite-lightbox';
+            box.innerHTML = `
+                <div class="st-chatu8-lite-lightbox-inner" data-role="lb-inner">
+                    <div class="st-chatu8-lite-lightbox-top">
+                        <span class="st-chatu8-lite-lightbox-title" data-role="lb-title"></span>
+                        <button type="button" class="st-chatu8-lite-lightbox-close" data-role="lb-close" title="关闭">&times;</button>
+                    </div>
+                    <div class="st-chatu8-lite-lightbox-stage" data-role="lb-stage">
+                        <button type="button" class="st-chatu8-lite-lightbox-arrow prev" data-role="lb-prev" title="上一张 (←)">&lsaquo;</button>
+                        <img data-role="lb-img" alt="${escapeHtml(displayTitle)}" />
+                        <button type="button" class="st-chatu8-lite-lightbox-arrow next" data-role="lb-next" title="下一张 (→)">&rsaquo;</button>
+                    </div>
+                    <div class="st-chatu8-lite-lightbox-toolbar" data-role="lb-toolbar">
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="lb-move-left" title="把这张图往前挪一位">⬅️ 前移顺序</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="lb-move-right" title="把这张图往后挪一位">➡️ 后移顺序</button>
+                        <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-role="lb-del-cur">🗑️ 删除此图</button>
+                        <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-role="lb-del-others">🧹 仅留此图（删其他）</button>
+                    </div>
+                    <div class="st-chatu8-lite-lightbox-caption">提示：支持手机左右滑动、点击两侧箭头或键盘 ← → 切换，停留在哪张即自动设为当前展示图</div>
+                </div>
+            `;
+
+            const imgNode = box.querySelector('[data-role="lb-img"]');
+            const titleNode = box.querySelector('[data-role="lb-title"]');
+            const prevNode = box.querySelector('[data-role="lb-prev"]');
+            const nextNode = box.querySelector('[data-role="lb-next"]');
+            const moveLeftNode = box.querySelector('[data-role="lb-move-left"]');
+            const moveRightNode = box.querySelector('[data-role="lb-move-right"]');
+            const delCurNode = box.querySelector('[data-role="lb-del-cur"]');
+            const delOthersNode = box.querySelector('[data-role="lb-del-others"]');
+
+            const closeLb = () => {
+                document.removeEventListener('keydown', onLbKey);
+                box.remove();
+            };
+
+            const renderViewerFrame = async () => {
+                const latest = getPresetPhotoGalleryInfo(kind, presetName, chatu8);
+                imageIds = latest.imageIds;
+                currentIndex = latest.currentIndex;
+
+                if (!imageIds.length) {
+                    if (fallbackSrc) {
+                        imgNode.src = fallbackSrc;
+                        titleNode.textContent = `${displayTitle}（1 / 1）`;
+                        prevNode.style.display = 'none';
+                        nextNode.style.display = 'none';
+                        moveLeftNode.style.display = 'none';
+                        moveRightNode.style.display = 'none';
+                        delCurNode.style.display = 'none';
+                        delOthersNode.style.display = 'none';
+                        return;
+                    }
+                    closeLb();
+                    return;
+                }
+
+                const total = imageIds.length;
+                titleNode.textContent = `${displayTitle}（第 ${currentIndex + 1} / ${total} 张）`;
+                prevNode.style.display = total > 1 ? 'inline-flex' : 'none';
+                nextNode.style.display = total > 1 ? 'inline-flex' : 'none';
+                prevNode.disabled = currentIndex <= 0;
+                nextNode.disabled = currentIndex >= total - 1;
+
+                moveLeftNode.style.display = total > 1 ? 'inline-flex' : 'none';
+                moveRightNode.style.display = total > 1 ? 'inline-flex' : 'none';
+                moveLeftNode.disabled = currentIndex <= 0;
+                moveRightNode.disabled = currentIndex >= total - 1;
+                delOthersNode.style.display = total > 1 ? 'inline-flex' : 'none';
+                delCurNode.style.display = 'inline-flex';
+
+                const activeId = imageIds[currentIndex];
+                const map = await exportChatu8ConfigImages([activeId], chatu8);
+                if (map[activeId]) {
+                    imgNode.src = map[activeId];
+                }
+            };
+
+            const goDelta = async (delta) => {
+                if (imageIds.length <= 1) return;
+                const nextIdx = currentIndex + delta;
+                if (nextIdx < 0 || nextIdx >= imageIds.length) return;
+                await commitPresetPhotoOrderAndSelection(kind, presetName, imageIds, nextIdx);
+                await renderViewerFrame();
+            };
+
+            const moveOrder = async (delta) => {
+                if (imageIds.length <= 1) return;
+                const targetIdx = currentIndex + delta;
+                if (targetIdx < 0 || targetIdx >= imageIds.length) return;
+                const swapped = [...imageIds];
+                const [moved] = swapped.splice(currentIndex, 1);
+                swapped.splice(targetIdx, 0, moved);
+                await commitPresetPhotoOrderAndSelection(kind, presetName, swapped, targetIdx);
+                await renderViewerFrame();
+            };
+
+            const onLbKey = (e) => {
+                if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    goDelta(-1);
+                } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    goDelta(1);
+                }
+            };
+            document.addEventListener('keydown', onLbKey);
+
+            box.addEventListener('click', (e) => {
+                if (e.target === box) closeLb();
+            });
+            box.querySelector('[data-role="lb-close"]')?.addEventListener('click', closeLb);
+            prevNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                goDelta(-1);
+            });
+            nextNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                goDelta(1);
+            });
+            moveLeftNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                moveOrder(-1);
+            });
+            moveRightNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                moveOrder(1);
+            });
+            delCurNode?.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                if (!imageIds.length) return;
+                if (!window.confirm('确定要删除当前这张预览图吗？此操作不可撤销。')) return;
+                const delId = imageIds[currentIndex];
+                await deleteChatu8ConfigImageById(delId, chatu8);
+                const nextIds = imageIds.filter((_, i) => i !== currentIndex);
+                const nextIdx = Math.min(currentIndex, Math.max(0, nextIds.length - 1));
+                await commitPresetPhotoOrderAndSelection(kind, presetName, nextIds, nextIdx);
+                toastr.success('已删除该预览图', '预览图管理');
+                if (!nextIds.length) {
+                    closeLb();
+                } else {
+                    await renderViewerFrame();
+                }
+            });
+            delOthersNode?.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                if (imageIds.length <= 1) return;
+                if (!window.confirm(`确定仅保留当前这张，并删除其余 ${imageIds.length - 1} 张预览图吗？`)) return;
+                const keepId = imageIds[currentIndex];
+                for (const id of imageIds) {
+                    if (id !== keepId) {
+                        await deleteChatu8ConfigImageById(id, chatu8);
+                    }
+                }
+                await commitPresetPhotoOrderAndSelection(kind, presetName, [keepId], 0);
+                toastr.success('已清理其他预览图，仅保留当前图', '预览图管理');
+                await renderViewerFrame();
+            });
+
+            // 手机触摸左右滑动翻页支持
+            let touchStartX = 0;
+            let touchStartY = 0;
+            const stageEl = box.querySelector('[data-role="lb-stage"]');
+            stageEl?.addEventListener('touchstart', (e) => {
+                const t = e.changedTouches?.[0];
+                if (!t) return;
+                touchStartX = t.clientX;
+                touchStartY = t.clientY;
+            }, { passive: true });
+            stageEl?.addEventListener('touchend', (e) => {
+                const t = e.changedTouches?.[0];
+                if (!t) return;
+                const dx = t.clientX - touchStartX;
+                const dy = t.clientY - touchStartY;
+                if (Math.abs(dx) >= 38 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                    if (dx < 0) goDelta(1);
+                    else goDelta(-1);
+                }
+            }, { passive: true });
+
+            document.body.appendChild(box);
+            await renderViewerFrame();
+        };
+
+        // 绑定内联预览框的左右箭头、触摸滑动、删除与点击全屏查看
+        bodyEl.querySelectorAll('[data-photo-nav]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const [kind, dir] = btn.dataset.photoNav.split(':');
+                stepInlinePhoto(kind, dir === 'prev' ? -1 : 1);
+            });
         });
+
+        bodyEl.querySelectorAll('[data-photo-inline-del]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                deleteCurrentInlinePhoto(btn.dataset.photoInlineDel);
+            });
+        });
+
+        for (const [roleName, kind] of [['lite-char-photo-zoom', 'char'], ['lite-outfit-photo-zoom', 'outfit']]) {
+            const boxEl = bodyEl.querySelector(`[data-role="${roleName}"]`);
+            if (!boxEl) continue;
+            let startX = 0;
+            let startY = 0;
+            let swiped = false;
+            boxEl.addEventListener('touchstart', (e) => {
+                const t = e.changedTouches?.[0];
+                if (!t) return;
+                startX = t.clientX;
+                startY = t.clientY;
+                swiped = false;
+            }, { passive: true });
+            boxEl.addEventListener('touchend', (e) => {
+                const t = e.changedTouches?.[0];
+                if (!t) return;
+                const dx = t.clientX - startX;
+                const dy = t.clientY - startY;
+                if (Math.abs(dx) >= 34 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                    swiped = true;
+                    if (dx < 0) stepInlinePhoto(kind, 1);
+                    else stepInlinePhoto(kind, -1);
+                }
+            }, { passive: true });
+            boxEl.addEventListener('click', (e) => {
+                if (swiped) {
+                    swiped = false;
+                    return;
+                }
+                if (e.target.closest('button')) return;
+                openInteractivePhotoViewer(kind);
+            });
+        }
 
         bodyEl.querySelectorAll('[data-char-sub]').forEach((btn) => {
             btn.addEventListener('click', () => {
@@ -3533,8 +4686,741 @@ export function openChatu8LiteHub({
         });
     }
 
+    // ------------------------------------------------------------------------
+    // Tab 6: 🗂️ 图片缓存跨页批量管理（支持一键跨页全选 / 筛重绘旧稿 / 批量无损原图打包下载与删除）
+    // ------------------------------------------------------------------------
+    function getFilteredCacheItems() {
+        const now = Date.now();
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
+        const todayMs = startOfToday.getTime();
+        const dayMs = 86400000;
+
+        return cacheViewState.allItems.filter((item) => {
+            if (cacheViewState.timeFilter === 'today' && item.timestamp < todayMs) return false;
+            if (cacheViewState.timeFilter === 'older3d' && item.timestamp > now - 3 * dayMs) return false;
+            if (cacheViewState.timeFilter === 'older7d' && item.timestamp > now - 7 * dayMs) return false;
+            if (cacheViewState.timeFilter === 'older30d' && item.timestamp > now - 30 * dayMs) return false;
+
+            if (cacheViewState.statusFilter === 'drafts' && item.isCurrentInSlot) return false;
+            if (cacheViewState.statusFilter === 'active' && !item.isCurrentInSlot) return false;
+            if (cacheViewState.statusFilter === 'video' && !item.isVideo) return false;
+            if (cacheViewState.statusFilter === 'db' && item.source !== 'db') return false;
+            if (cacheViewState.statusFilter === 'server' && item.source !== 'server') return false;
+
+            return true;
+        });
+    }
+
+    async function renderImageCacheTab({ reloadFromDb = !cacheViewState.loadedOnce } = {}) {
+        revokeCacheThumbUrls();
+
+        if (reloadFromDb) {
+            bodyEl.innerHTML = '<div class="st-chatu8-lite-loading"><i class="fa-solid fa-spinner fa-spin"></i> 正在扫描智绘姬图片缓存库...</div>';
+            cacheViewState.allItems = await listAllChatu8GalleryItems(getChatu8Settings());
+            cacheViewState.loadedOnce = true;
+            const validSet = new Set(cacheViewState.allItems.map((it) => it.uuid));
+            for (const u of [...cacheViewState.selectedUuids]) {
+                if (!validSet.has(u)) cacheViewState.selectedUuids.delete(u);
+            }
+        }
+
+        const allItems = cacheViewState.allItems;
+        const filtered = getFilteredCacheItems();
+        const totalPages = Math.max(1, Math.ceil(filtered.length / cacheViewState.pageSize));
+        cacheViewState.page = Math.max(1, Math.min(totalPages, cacheViewState.page));
+
+        const startIdx = (cacheViewState.page - 1) * cacheViewState.pageSize;
+        const pageItems = filtered.slice(startIdx, startIdx + cacheViewState.pageSize);
+
+        let totalKnownBytes = 0;
+        let unmeasuredCount = 0;
+        let totalDraftCount = 0;
+        const itemByUuid = new Map();
+        for (const it of allItems) {
+            itemByUuid.set(it.uuid, it);
+            if (typeof it.size === 'number') totalKnownBytes += it.size;
+            else unmeasuredCount++;
+            if (!it.isCurrentInSlot) totalDraftCount++;
+        }
+
+        let filteredDraftCount = 0;
+        for (const it of filtered) {
+            if (!it.isCurrentInSlot) filteredDraftCount++;
+        }
+
+        let selectedKnownBytes = 0;
+        for (const u of cacheViewState.selectedUuids) {
+            const hit = itemByUuid.get(u);
+            if (hit && typeof hit.size === 'number') selectedKnownBytes += hit.size;
+        }
+
+        const selCount = cacheViewState.selectedUuids.size;
+
+        bodyEl.innerHTML = `
+            <div class="st-chatu8-lite-card">
+                <div class="st-chatu8-lite-row-between">
+                    <div>
+                        <div class="st-chatu8-lite-card-title">🗂️ 生图缓存跨页批量管理（100% 无损原图预览与导出）</div>
+                        <div class="st-chatu8-lite-card-desc">
+                            总缓存 <b>${allItems.length}</b> 张（含重绘历史旧稿 <b>${totalDraftCount}</b> 张）· 已统计占用 <b>${formatByteSize(totalKnownBytes)}</b>${unmeasuredCount > 0 ? `（另有 ${unmeasuredCount} 张旧图未计体积）` : ''}
+                        </div>
+                    </div>
+                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                        ${unmeasuredCount > 0 ? `<button type="button" class="st-chatu8-para-mini-btn" data-cache-action="recalc-sizes" title="扫描并补齐早期缓存图片的体积数据">📐 补算体积</button>` : ''}
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="reload">
+                            <i class="fa-solid fa-arrows-rotate"></i> 刷新缓存
+                        </button>
+                    </div>
+                </div>
+
+                <div class="st-chatu8-lite-cache-filters">
+                    <select class="st-chatu8-lite-select" data-cache-filter="time">
+                        <option value="all" ${cacheViewState.timeFilter === 'all' ? 'selected' : ''}>🕒 全部时间</option>
+                        <option value="today" ${cacheViewState.timeFilter === 'today' ? 'selected' : ''}>今天生成</option>
+                        <option value="older3d" ${cacheViewState.timeFilter === 'older3d' ? 'selected' : ''}>3 天以前</option>
+                        <option value="older7d" ${cacheViewState.timeFilter === 'older7d' ? 'selected' : ''}>7 天以前</option>
+                        <option value="older30d" ${cacheViewState.timeFilter === 'older30d' ? 'selected' : ''}>30 天以前</option>
+                    </select>
+
+                    <select class="st-chatu8-lite-select" data-cache-filter="status">
+                        <option value="all" ${cacheViewState.statusFilter === 'all' ? 'selected' : ''}>📂 全部缓存 (${allItems.length})</option>
+                        <option value="drafts" ${cacheViewState.statusFilter === 'drafts' ? 'selected' : ''}>🧹 仅重绘历史旧稿 (${totalDraftCount})</option>
+                        <option value="active" ${cacheViewState.statusFilter === 'active' ? 'selected' : ''}>📌 仅楼层当前展示图 (${allItems.length - totalDraftCount})</option>
+                        <option value="video" ${cacheViewState.statusFilter === 'video' ? 'selected' : ''}>🎬 仅视频缓存</option>
+                        <option value="db" ${cacheViewState.statusFilter === 'db' ? 'selected' : ''}>🗄️ 浏览器数据库 (IndexedDB)</option>
+                        <option value="server" ${cacheViewState.statusFilter === 'server' ? 'selected' : ''}>🖥️ 酒馆服务端存储</option>
+                    </select>
+
+                    <select class="st-chatu8-lite-select" data-cache-filter="pageSize" style="flex:0 1 128px;">
+                        <option value="24" ${cacheViewState.pageSize === 24 ? 'selected' : ''}>每页 24 张</option>
+                        <option value="48" ${cacheViewState.pageSize === 48 ? 'selected' : ''}>每页 48 张</option>
+                        <option value="96" ${cacheViewState.pageSize === 96 ? 'selected' : ''}>每页 96 张</option>
+                    </select>
+                </div>
+
+                <div class="st-chatu8-lite-cache-selbar">
+                    <div class="st-chatu8-lite-cache-selbtns">
+                        <button type="button" class="st-chatu8-para-mini-btn chip-active" data-cache-action="select-all-filtered" title="一次性勾选当前筛选条件下的所有页全部图片">
+                            ✅ 全选所有页 (${filtered.length} 张)
+                        </button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-all-drafts" title="跨页选中所有重绘替换掉的历史废稿，完整保留每处当前展示的定稿图">
+                            🧹 选全部重绘旧稿 (${filteredDraftCount} 张)
+                        </button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-page">
+                            📄 全选本页 (${pageItems.length})
+                        </button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="invert-filtered">
+                            🔄 跨页反选
+                        </button>
+                        ${selCount > 0 ? `
+                            <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="clear-selection">
+                                ✖ 清空已选
+                            </button>
+                        ` : ''}
+                    </div>
+
+                    <label class="st-chatu8-para-option" title="开启后点击图片卡片直接勾选/取消，点卡片右上角放大镜查看原图">
+                        <input type="checkbox" data-cache-opt="tapToSelect" ${cacheViewState.tapToSelect ? 'checked' : ''} />
+                        <span>点图直选模式</span>
+                    </label>
+                </div>
+
+                <div class="st-chatu8-lite-cache-actionbar">
+                    <div class="st-chatu8-lite-cache-selinfo" data-role="cache-sel-summary">
+                        当前已跨页勾选 <b>${selCount}</b> 张${selectedKnownBytes > 0 ? `（约 <b>${formatByteSize(selectedKnownBytes)}</b>）` : ''}
+                    </div>
+                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                        <button type="button" class="st-chatu8-para-btn primary" data-cache-action="download-selected" ${selCount === 0 ? 'disabled' : ''} style="padding:6px 13px;font-size:12.8px;">
+                            <i class="fa-solid fa-download"></i>
+                            <span>打包下载选中原图 (${selCount})</span>
+                        </button>
+                        <button type="button" class="st-chatu8-para-btn cancel danger-mini" data-cache-action="delete-selected" ${selCount === 0 ? 'disabled' : ''} style="padding:6px 13px;font-size:12.8px;">
+                            <i class="fa-solid fa-trash-can"></i>
+                            <span>批量删除选中 (${selCount})</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="st-chatu8-lite-cache-progress" data-role="cache-progress-wrap" style="display:none;">
+                    <div class="st-chatu8-lite-row-between" style="font-size:12px;margin-bottom:4px;">
+                        <span data-role="cache-progress-text">正在处理...</span>
+                        <span data-role="cache-progress-pct">0%</span>
+                    </div>
+                    <div class="st-chatu8-lite-quota-track">
+                        <div class="st-chatu8-lite-quota-bar" data-role="cache-progress-bar" style="width:0%;"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="st-chatu8-lite-card">
+                ${pageItems.length === 0 ? `
+                    <div class="st-chatu8-lite-tag-empty" style="padding:26px 12px;">
+                        当前筛选条件下没有匹配的缓存图片
+                    </div>
+                ` : `
+                    <div class="st-chatu8-lite-cache-grid" data-role="cache-grid">
+                        ${pageItems.map((it, idxOnPage) => {
+                            const globalFilteredIdx = startIdx + idxOnPage;
+                            const checked = cacheViewState.selectedUuids.has(it.uuid);
+                            return `
+                                <div class="st-chatu8-lite-cache-item ${checked ? 'is-selected' : ''}" data-cache-uuid="${escapeHtml(it.uuid)}" data-cache-fidx="${globalFilteredIdx}">
+                                    <div class="st-chatu8-lite-cache-thumb-wrap">
+                                        <label class="st-chatu8-lite-cache-chk-wrap" title="勾选/取消（电脑端按住 Shift 可区间连选）">
+                                            <input type="checkbox" class="st-chatu8-lite-cache-chk" data-cache-chk="${escapeHtml(it.uuid)}" ${checked ? 'checked' : ''} />
+                                        </label>
+                                        <span class="st-chatu8-lite-cache-slot-tag ${it.isCurrentInSlot ? 'is-active' : 'is-draft'}">
+                                            ${it.isCurrentInSlot ? '当前图' : '重绘旧稿'}
+                                        </span>
+                                        <button type="button" class="st-chatu8-lite-cache-zoom-btn" data-cache-zoom="${globalFilteredIdx}" title="查看无损原图">
+                                            <i class="fa-solid fa-magnifying-glass-plus"></i>
+                                        </button>
+                                        ${it.isVideo ? '<div class="st-chatu8-lite-cache-video-ph"><i class="fa-solid fa-film"></i><span>视频</span></div>' : `<img data-cache-thumb="${escapeHtml(it.uuid)}" alt="缓存缩略图" loading="lazy" />`}
+                                    </div>
+                                    <div class="st-chatu8-lite-cache-meta">
+                                        <span>${escapeHtml(formatShortTimestamp(it.timestamp))}</span>
+                                        <span>${typeof it.size === 'number' ? escapeHtml(formatByteSize(it.size)) : (it.source === 'server' ? '服务端' : '本地库')}</span>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+
+                    <div class="st-chatu8-lite-cache-pager">
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="first" ${cacheViewState.page <= 1 ? 'disabled' : ''}>⏮ 首页</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="prev" ${cacheViewState.page <= 1 ? 'disabled' : ''}>‹ 上一页</button>
+                        <span class="st-chatu8-lite-cache-page-info">第 <b>${cacheViewState.page}</b> / <b>${totalPages}</b> 页（筛选结果 ${filtered.length} 张）</span>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="next" ${cacheViewState.page >= totalPages ? 'disabled' : ''}>下一页 ›</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="last" ${cacheViewState.page >= totalPages ? 'disabled' : ''}>末页 ⏭</button>
+                    </div>
+                `}
+            </div>
+        `;
+
+        // 异步加载当页缩略图（不影响已选跨页集合，且翻页时自动释放上一页 ObjectURL）
+        let cancelled = false;
+        (async () => {
+            for (const it of pageItems) {
+                if (cancelled || currentTab !== 'cache' || !document.body.contains(overlay)) return;
+                if (it.isVideo) continue;
+                const imgEl = bodyEl.querySelector(`img[data-cache-thumb="${CSS.escape ? CSS.escape(it.uuid) : it.uuid}"]`);
+                if (!imgEl) continue;
+                const blob = await readChatu8GalleryMediaBlob(it, { preferThumbnail: true });
+                if (!blob) continue;
+                if (cancelled || currentTab !== 'cache' || !document.body.contains(overlay)) return;
+                const objUrl = URL.createObjectURL(blob);
+                cacheViewState.activeObjectUrls.push(objUrl);
+                imgEl.src = objUrl;
+            }
+        })();
+
+        const updateSelectionBarFast = () => {
+            const count = cacheViewState.selectedUuids.size;
+            let bytes = 0;
+            for (const u of cacheViewState.selectedUuids) {
+                const hit = itemByUuid.get(u);
+                if (hit && typeof hit.size === 'number') bytes += hit.size;
+            }
+            const sumEl = bodyEl.querySelector('[data-role="cache-sel-summary"]');
+            if (sumEl) {
+                sumEl.innerHTML = `当前已跨页勾选 <b>${count}</b> 张${bytes > 0 ? `（约 <b>${formatByteSize(bytes)}</b>）` : ''}`;
+            }
+            const dlBtn = bodyEl.querySelector('[data-cache-action="download-selected"]');
+            if (dlBtn) {
+                dlBtn.disabled = count === 0;
+                const sp = dlBtn.querySelector('span');
+                if (sp) sp.textContent = `打包下载选中原图 (${count})`;
+            }
+            const delBtn = bodyEl.querySelector('[data-cache-action="delete-selected"]');
+            if (delBtn) {
+                delBtn.disabled = count === 0;
+                const sp = delBtn.querySelector('span');
+                if (sp) sp.textContent = `批量删除选中 (${count})`;
+            }
+            bodyEl.querySelectorAll('.st-chatu8-lite-cache-item').forEach((card) => {
+                const u = card.dataset.cacheUuid;
+                const on = cacheViewState.selectedUuids.has(u);
+                card.classList.toggle('is-selected', on);
+                const chk = card.querySelector('.st-chatu8-lite-cache-chk');
+                if (chk && chk.checked !== on) chk.checked = on;
+            });
+        };
+
+        const setProgress = (visible, label = '', pct = 0) => {
+            const wrap = bodyEl.querySelector('[data-role="cache-progress-wrap"]');
+            if (!wrap) return;
+            wrap.style.display = visible ? 'block' : 'none';
+            if (!visible) return;
+            const txtEl = wrap.querySelector('[data-role="cache-progress-text"]');
+            const pctEl = wrap.querySelector('[data-role="cache-progress-pct"]');
+            const barEl = wrap.querySelector('[data-role="cache-progress-bar"]');
+            const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+            if (txtEl) txtEl.textContent = label;
+            if (pctEl) pctEl.textContent = `${clamped}%`;
+            if (barEl) barEl.style.width = `${clamped}%`;
+        };
+
+        const downloadSingleOriginalItem = async (item) => {
+            const blob = await readChatu8GalleryMediaBlob(item, { preferThumbnail: false });
+            if (!blob || blob.size === 0) {
+                toastr.error('未能读取到该图片的原图数据', '原图下载失败');
+                return;
+            }
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `智绘姬原图_${formatExportFileStamp(item.timestamp)}_${String(item.uuid).slice(0, 8)}.${item.ext}`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        };
+
+        const openCacheOriginalViewer = async (startFilteredIdx) => {
+            if (!filtered.length) return;
+            let curIdx = Math.max(0, Math.min(filtered.length - 1, startFilteredIdx));
+            let activeViewerUrl = '';
+
+            const revokeViewerUrl = () => {
+                if (activeViewerUrl) {
+                    try {
+                        URL.revokeObjectURL(activeViewerUrl);
+                    } catch {
+                        // ignore
+                    }
+                    activeViewerUrl = '';
+                }
+            };
+
+            document.querySelector('.st-chatu8-lite-lightbox')?.remove();
+            const box = document.createElement('div');
+            box.className = 'st-chatu8-lite-lightbox';
+            box.innerHTML = `
+                <div class="st-chatu8-lite-lightbox-inner">
+                    <div class="st-chatu8-lite-lightbox-top">
+                        <span class="st-chatu8-lite-lightbox-title" data-role="cv-title">正在加载原图...</span>
+                        <button type="button" class="st-chatu8-lite-lightbox-close" data-role="cv-close" title="关闭">&times;</button>
+                    </div>
+                    <div class="st-chatu8-lite-lightbox-stage" data-role="cv-stage">
+                        <button type="button" class="st-chatu8-lite-lightbox-arrow prev" data-role="cv-prev" title="上一张">&lsaquo;</button>
+                        <img data-role="cv-img" alt="缓存无损原图" />
+                        <video data-role="cv-video" controls style="display:none;max-width:100%;max-height:calc(92dvh - 135px);border-radius:12px;"></video>
+                        <button type="button" class="st-chatu8-lite-lightbox-arrow next" data-role="cv-next" title="下一张">&rsaquo;</button>
+                    </div>
+                    <div class="st-chatu8-lite-lightbox-toolbar">
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="cv-toggle-sel">☑️ 勾选此图</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="cv-download">⬇️ 下载无损原图</button>
+                        <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-role="cv-delete">🗑️ 删除此图</button>
+                    </div>
+                    <div class="st-chatu8-lite-lightbox-caption" data-role="cv-meta"></div>
+                </div>
+            `;
+
+            const titleNode = box.querySelector('[data-role="cv-title"]');
+            const imgNode = box.querySelector('[data-role="cv-img"]');
+            const videoNode = box.querySelector('[data-role="cv-video"]');
+            const prevNode = box.querySelector('[data-role="cv-prev"]');
+            const nextNode = box.querySelector('[data-role="cv-next"]');
+            const selBtnNode = box.querySelector('[data-role="cv-toggle-sel"]');
+            const dlBtnNode = box.querySelector('[data-role="cv-download"]');
+            const delBtnNode = box.querySelector('[data-role="cv-delete"]');
+            const metaNode = box.querySelector('[data-role="cv-meta"]');
+
+            const closeViewer = () => {
+                document.removeEventListener('keydown', onKey);
+                revokeViewerUrl();
+                box.remove();
+            };
+
+            const loadFrame = async () => {
+                if (!filtered.length) {
+                    closeViewer();
+                    return;
+                }
+                curIdx = Math.max(0, Math.min(filtered.length - 1, curIdx));
+                const item = filtered[curIdx];
+                const checked = cacheViewState.selectedUuids.has(item.uuid);
+                titleNode.textContent = `无损原图预览（第 ${curIdx + 1} / ${filtered.length} 张 · ${item.isCurrentInSlot ? '当前展示图' : '重绘历史旧稿'}）`;
+                selBtnNode.textContent = checked ? '✅ 已勾选（点击取消）' : '☑️ 加入批量勾选';
+                prevNode.disabled = curIdx <= 0;
+                nextNode.disabled = curIdx >= filtered.length - 1;
+
+                revokeViewerUrl();
+                const blob = await readChatu8GalleryMediaBlob(item, { preferThumbnail: false });
+                if (!blob) {
+                    metaNode.textContent = '原图数据读取失败';
+                    return;
+                }
+                activeViewerUrl = URL.createObjectURL(blob);
+                if (item.isVideo) {
+                    imgNode.style.display = 'none';
+                    videoNode.style.display = 'block';
+                    videoNode.src = activeViewerUrl;
+                } else {
+                    videoNode.pause?.();
+                    videoNode.removeAttribute('src');
+                    videoNode.style.display = 'none';
+                    imgNode.style.display = 'block';
+                    imgNode.src = activeViewerUrl;
+                }
+                metaNode.textContent = `${formatShortTimestamp(item.timestamp)} · 原图大小 ${formatByteSize(blob.size)} · 存储位置：${item.source === 'server' ? '酒馆服务端' : '浏览器 IndexedDB'}`;
+            };
+
+            const step = (delta) => {
+                const next = curIdx + delta;
+                if (next < 0 || next >= filtered.length) return;
+                curIdx = next;
+                loadFrame();
+            };
+
+            const onKey = (e) => {
+                if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    step(-1);
+                } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    step(1);
+                }
+            };
+            document.addEventListener('keydown', onKey);
+
+            box.addEventListener('click', (e) => {
+                if (e.target === box) closeViewer();
+            });
+            box.querySelector('[data-role="cv-close"]')?.addEventListener('click', closeViewer);
+            prevNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                step(-1);
+            });
+            nextNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                step(1);
+            });
+            selBtnNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const item = filtered[curIdx];
+                if (!item) return;
+                if (cacheViewState.selectedUuids.has(item.uuid)) cacheViewState.selectedUuids.delete(item.uuid);
+                else cacheViewState.selectedUuids.add(item.uuid);
+                selBtnNode.textContent = cacheViewState.selectedUuids.has(item.uuid)
+                    ? '✅ 已勾选（点击取消）'
+                    : '☑️ 加入批量勾选';
+                updateSelectionBarFast();
+            });
+            dlBtnNode?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const item = filtered[curIdx];
+                if (item) downloadSingleOriginalItem(item);
+            });
+            delBtnNode?.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const item = filtered[curIdx];
+                if (!item) return;
+                if (!window.confirm('确定永久删除这张缓存原图吗？此操作不可撤销。')) return;
+                await deleteChatu8GalleryItemsByUuids([item.uuid], {
+                    chatu8Settings: getChatu8Settings(),
+                    getRequestHeaders,
+                    saveAllSettings,
+                });
+                cacheViewState.selectedUuids.delete(item.uuid);
+                toastr.success('已删除该缓存图片', '图片缓存管理');
+                closeViewer();
+                cancelled = true;
+                await renderImageCacheTab({ reloadFromDb: true });
+            });
+
+            // 手机触摸左右滑动翻看原图
+            let sx = 0;
+            let sy = 0;
+            const stageEl = box.querySelector('[data-role="cv-stage"]');
+            stageEl?.addEventListener('touchstart', (e) => {
+                const t = e.changedTouches?.[0];
+                if (!t) return;
+                sx = t.clientX;
+                sy = t.clientY;
+            }, { passive: true });
+            stageEl?.addEventListener('touchend', (e) => {
+                const t = e.changedTouches?.[0];
+                if (!t) return;
+                const dx = t.clientX - sx;
+                const dy = t.clientY - sy;
+                if (Math.abs(dx) >= 38 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                    if (dx < 0) step(1);
+                    else step(-1);
+                }
+            }, { passive: true });
+
+            document.body.appendChild(box);
+            await loadFrame();
+        };
+
+        // 筛选器变更
+        bodyEl.querySelectorAll('[data-cache-filter]').forEach((sel) => {
+            sel.addEventListener('change', () => {
+                cancelled = true;
+                const kind = sel.dataset.cacheFilter;
+                if (kind === 'time') cacheViewState.timeFilter = sel.value;
+                else if (kind === 'status') cacheViewState.statusFilter = sel.value;
+                else if (kind === 'pageSize') cacheViewState.pageSize = Number(sel.value) || 24;
+                cacheViewState.page = 1;
+                cacheViewState.lastClickedIdx = -1;
+                renderImageCacheTab({ reloadFromDb: false });
+            });
+        });
+
+        bodyEl.querySelector('[data-cache-opt="tapToSelect"]')?.addEventListener('change', (e) => {
+            cacheViewState.tapToSelect = e.target.checked;
+        });
+
+        // 分页切换（保留跨页已勾选状态！）
+        bodyEl.querySelectorAll('[data-cache-page]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                cancelled = true;
+                const act = btn.dataset.cachePage;
+                if (act === 'first') cacheViewState.page = 1;
+                else if (act === 'prev') cacheViewState.page = Math.max(1, cacheViewState.page - 1);
+                else if (act === 'next') cacheViewState.page = Math.min(totalPages, cacheViewState.page + 1);
+                else if (act === 'last') cacheViewState.page = totalPages;
+                renderImageCacheTab({ reloadFromDb: false });
+            });
+        });
+
+        // 卡片点击勾选 / Shift 连选 / 原图放大
+        bodyEl.querySelector('[data-role="cache-grid"]')?.addEventListener('click', (e) => {
+            const zoomBtn = e.target.closest('[data-cache-zoom]');
+            if (zoomBtn) {
+                e.stopPropagation();
+                openCacheOriginalViewer(Number(zoomBtn.dataset.cacheZoom) || 0);
+                return;
+            }
+            const card = e.target.closest('.st-chatu8-lite-cache-item');
+            if (!card) return;
+            const uuid = card.dataset.cacheUuid;
+            const fIdx = Number(card.dataset.cacheFidx);
+            const clickedChk = e.target.closest('.st-chatu8-lite-cache-chk-wrap');
+
+            if (clickedChk || cacheViewState.tapToSelect || e.shiftKey) {
+                if (!e.target.classList.contains('st-chatu8-lite-cache-chk')) {
+                    e.preventDefault();
+                }
+                const nextChecked = e.target.classList.contains('st-chatu8-lite-cache-chk')
+                    ? e.target.checked
+                    : !cacheViewState.selectedUuids.has(uuid);
+
+                if (e.shiftKey && cacheViewState.lastClickedIdx >= 0 && Number.isInteger(fIdx)) {
+                    const lo = Math.min(cacheViewState.lastClickedIdx, fIdx);
+                    const hi = Math.max(cacheViewState.lastClickedIdx, fIdx);
+                    for (let i = lo; i <= hi; i++) {
+                        const targetItem = filtered[i];
+                        if (!targetItem) continue;
+                        if (nextChecked) cacheViewState.selectedUuids.add(targetItem.uuid);
+                        else cacheViewState.selectedUuids.delete(targetItem.uuid);
+                    }
+                } else {
+                    if (nextChecked) cacheViewState.selectedUuids.add(uuid);
+                    else cacheViewState.selectedUuids.delete(uuid);
+                }
+                cacheViewState.lastClickedIdx = fIdx;
+                updateSelectionBarFast();
+                return;
+            }
+
+            openCacheOriginalViewer(fIdx);
+        });
+
+        // 顶部跨页批量选择与批量操作按钮
+        bodyEl.querySelectorAll('[data-cache-action]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const act = btn.dataset.cacheAction;
+
+                if (act === 'reload') {
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: true });
+                    return;
+                }
+
+                if (act === 'recalc-sizes') {
+                    btn.disabled = true;
+                    btn.textContent = '正在统计...';
+                    const count = await recalculateMissingGallerySizes(getChatu8Settings(), saveAllSettings);
+                    toastr.success(`已补齐 ${count} 张图片的体积信息`, '图片缓存管理');
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: true });
+                    return;
+                }
+
+                if (act === 'select-all-filtered') {
+                    for (const it of filtered) cacheViewState.selectedUuids.add(it.uuid);
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: false });
+                    toastr.info(`已跨页全选全部 ${filtered.length} 张匹配图片`, '跨页全选');
+                    return;
+                }
+
+                if (act === 'select-all-drafts') {
+                    let added = 0;
+                    for (const it of filtered) {
+                        if (!it.isCurrentInSlot) {
+                            cacheViewState.selectedUuids.add(it.uuid);
+                            added++;
+                        }
+                    }
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: false });
+                    toastr.info(`已跨页选中 ${added} 张重绘历史旧稿（所有楼层当前展示图均已安全保留）`, '智能选旧稿');
+                    return;
+                }
+
+                if (act === 'select-page') {
+                    for (const it of pageItems) cacheViewState.selectedUuids.add(it.uuid);
+                    updateSelectionBarFast();
+                    return;
+                }
+
+                if (act === 'invert-filtered') {
+                    for (const it of filtered) {
+                        if (cacheViewState.selectedUuids.has(it.uuid)) cacheViewState.selectedUuids.delete(it.uuid);
+                        else cacheViewState.selectedUuids.add(it.uuid);
+                    }
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: false });
+                    return;
+                }
+
+                if (act === 'clear-selection') {
+                    cacheViewState.selectedUuids.clear();
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: false });
+                    return;
+                }
+
+                if (act === 'delete-selected') {
+                    const targetUuids = [...cacheViewState.selectedUuids];
+                    if (!targetUuids.length) return;
+                    let estBytes = 0;
+                    for (const u of targetUuids) {
+                        const hit = itemByUuid.get(u);
+                        if (hit && typeof hit.size === 'number') estBytes += hit.size;
+                    }
+                    const sizeNote = estBytes > 0 ? `（预计释放约 ${formatByteSize(estBytes)} 空间）` : '';
+                    if (!window.confirm(`确定要永久删除跨页选中的 ${targetUuids.length} 张缓存图片吗${sizeNote}？此操作不可撤销。`)) {
+                        return;
+                    }
+                    btn.disabled = true;
+                    setProgress(true, `正在批量清理 ${targetUuids.length} 张缓存...`, 5);
+                    await deleteChatu8GalleryItemsByUuids(targetUuids, {
+                        chatu8Settings: getChatu8Settings(),
+                        getRequestHeaders,
+                        saveAllSettings,
+                        onProgress: (done, total) => {
+                            setProgress(true, `正在清理缓存 (${done}/${total})...`, total > 0 ? (done / total) * 100 : 50);
+                        },
+                    });
+                    cacheViewState.selectedUuids.clear();
+                    setProgress(false);
+                    toastr.success(`已成功清理 ${targetUuids.length} 张缓存媒体${sizeNote}`, '🗑️ 批量清理完成');
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: true });
+                    return;
+                }
+
+                if (act === 'download-selected') {
+                    const selectedList = allItems.filter((it) => cacheViewState.selectedUuids.has(it.uuid));
+                    if (!selectedList.length) return;
+
+                    // 仅选 1 张时直接下载无损原图单文件
+                    if (selectedList.length === 1) {
+                        await downloadSingleOriginalItem(selectedList[0]);
+                        return;
+                    }
+
+                    btn.disabled = true;
+                    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                    const MAX_VOLUME_BYTES = 420 * 1024 * 1024; // 超过 420MB 自动分卷防止浏览器内存溢出
+                    let volumeFiles = [];
+                    let volumeBytes = 0;
+                    let volumeIndex = 1;
+                    let exportedTotal = 0;
+
+                    const flushZipVolume = async (isFinalVolume) => {
+                        if (!volumeFiles.length) return;
+                        const needPartSuffix = volumeIndex > 1 || !isFinalVolume;
+                        const zipName = needPartSuffix
+                            ? `智绘姬无损原图_${dateStr}_分卷${volumeIndex}.zip`
+                            : `智绘姬无损原图_${dateStr}_共${exportedTotal}张.zip`;
+                        const zipBytes = buildLosslessStoreZipBytes(volumeFiles);
+                        const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
+                        const url = URL.createObjectURL(zipBlob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = zipName;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(() => URL.revokeObjectURL(url), 4000);
+                        volumeFiles = [];
+                        volumeBytes = 0;
+                        volumeIndex++;
+                        await delay(250);
+                    };
+
+                    try {
+                        setProgress(true, `正在读取无损原图 (0 / ${selectedList.length})...`, 2);
+                        for (let i = 0; i < selectedList.length; i++) {
+                            const item = selectedList[i];
+                            const blob = await readChatu8GalleryMediaBlob(item, { preferThumbnail: false });
+                            if (blob && blob.size > 0) {
+                                const ab = await blob.arrayBuffer();
+                                if (volumeFiles.length > 0 && volumeBytes + ab.byteLength > MAX_VOLUME_BYTES) {
+                                    setProgress(true, `体积达分卷上限，正在导出第 ${volumeIndex} 卷...`, (i / selectedList.length) * 100);
+                                    await flushZipVolume(false);
+                                }
+                                const seq = String(i + 1).padStart(3, '0');
+                                const fname = `${formatExportFileStamp(item.timestamp)}_${seq}_${String(item.uuid).slice(0, 8)}.${item.ext}`;
+                                volumeFiles.push({
+                                    name: fname,
+                                    data: new Uint8Array(ab),
+                                    mtime: item.timestamp || Date.now(),
+                                });
+                                volumeBytes += ab.byteLength;
+                                exportedTotal++;
+                            }
+                            if ((i + 1) % 4 === 0 || i === selectedList.length - 1) {
+                                setProgress(
+                                    true,
+                                    `正在无损打包原图 (${i + 1} / ${selectedList.length})...`,
+                                    ((i + 1) / selectedList.length) * 100,
+                                );
+                                await delay(0);
+                            }
+                        }
+
+                        if (volumeFiles.length > 0) {
+                            await flushZipVolume(true);
+                        }
+
+                        if (exportedTotal > 0) {
+                            toastr.success(`已无损打包导出 ${exportedTotal} 张原图！`, '📦 原图导出完成');
+                        } else {
+                            toastr.error('未能读取到任何有效原图文件', '导出失败');
+                        }
+                    } catch (err) {
+                        console.error('[st-chatu8-lite] 批量打包原图异常:', err);
+                        toastr.error(`打包原图出错：${err?.message || String(err)}`, '导出失败');
+                    } finally {
+                        setProgress(false);
+                        btn.disabled = false;
+                    }
+                }
+            });
+        });
+    }
+
     async function renderActiveTab() {
         stopCharLiveSync();
+        if (currentTab !== 'cache') {
+            revokeCacheThumbUrls();
+        }
         bodyEl.innerHTML = '<div class="st-chatu8-lite-loading"><i class="fa-solid fa-spinner fa-spin"></i> 正在同步智绘姬参数...</div>';
         try {
             if (currentTab === 'quickstart') {
@@ -3547,6 +5433,8 @@ export function openChatu8LiteHub({
                 await renderLlmTab();
             } else if (currentTab === 'regex') {
                 await renderRegexTab();
+            } else if (currentTab === 'cache') {
+                await renderImageCacheTab();
             }
             await refreshFooterStatus();
         } catch (err) {

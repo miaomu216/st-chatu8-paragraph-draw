@@ -23,15 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js?v=1.2.7';
+} from './core.js?v=1.2.8';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.2.7';
+} from './lite-hub.js?v=1.2.8';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.2.7';
+const PLUGIN_VERSION = '1.2.8';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -47,6 +47,8 @@ const CHATU8_EVENTS = {
 const DEFAULT_SETTINGS = {
     enabled: true,
     autoCheckUpdate: true,
+    floatingBallEnabled: true,
+    floatingBallPos: null,
     wandMenuEnabled: true,
     hideComplexChatu8Tabs: true,
     selectionBarEnabled: true,
@@ -122,9 +124,14 @@ function applyNavFilterClass() {
     document.body.classList.toggle('st-chatu8-lite-nav-filter', Boolean(s.hideComplexChatu8Tabs));
 }
 
-function launchLiteHub(initialTab = 'quickstart', triggerFileImport = false) {
+let lastActiveLiteTab = 'quickstart';
+let floatingBallEl = null;
+
+function launchLiteHub(initialTab = null, triggerFileImport = false) {
+    const targetTab = initialTab || lastActiveLiteTab || 'quickstart';
+    lastActiveLiteTab = targetTab;
     openChatu8LiteHub({
-        initialTab,
+        initialTab: targetTab,
         triggerFileImport,
         pluginVersion: PLUGIN_VERSION,
         getChatu8Settings,
@@ -132,8 +139,155 @@ function launchLiteHub(initialTab = 'quickstart', triggerFileImport = false) {
         saveAllSettings,
         syncParaSettingsUI: syncSettingsUI,
         applyNavFilterClass,
+        syncFloatingBall,
+        onTabChange: (tab) => {
+            if (tab) lastActiveLiteTab = tab;
+        },
+        getRequestHeaders,
         bindOverlayVisualViewport,
     });
+}
+
+/**
+ * 可自由拖动的屏幕快捷悬浮球（单击打开/关闭 NAI 极简前端，拖动自动贴边记忆位置）
+ */
+function clampFloatingBallPosition(el) {
+    if (!el) return;
+    const s = getSettings();
+    const vw = window.visualViewport?.width || window.innerWidth || 360;
+    const vh = window.visualViewport?.height || window.innerHeight || 640;
+    const size = el.offsetWidth || 44;
+    const margin = 8;
+
+    let x = vw - size - 12;
+    let y = Math.round(vh * 0.68);
+    if (s.floatingBallPos && typeof s.floatingBallPos.xRatio === 'number' && typeof s.floatingBallPos.yRatio === 'number') {
+        x = Math.round(s.floatingBallPos.xRatio * (vw - size));
+        y = Math.round(s.floatingBallPos.yRatio * (vh - size));
+    }
+    x = Math.max(margin, Math.min(vw - size - margin, x));
+    y = Math.max(margin, Math.min(vh - size - margin, y));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+}
+
+function syncFloatingBall() {
+    const s = getSettings();
+    const shouldShow = s.floatingBallEnabled !== false;
+    if (!shouldShow) {
+        if (floatingBallEl) {
+            floatingBallEl.remove();
+            floatingBallEl = null;
+        }
+        return;
+    }
+    if (floatingBallEl && document.body.contains(floatingBallEl)) {
+        clampFloatingBallPosition(floatingBallEl);
+        return;
+    }
+
+    const ball = document.createElement('button');
+    ball.type = 'button';
+    ball.id = 'st-chatu8-lite-fab';
+    ball.className = 'st-chatu8-lite-fab';
+    ball.title = '智绘姬·NAI 极简面板（可拖动位置，点击打开/收起）';
+    ball.setAttribute('aria-label', '打开智绘姬 NAI 极简面板');
+    ball.innerHTML = '<i class="fa-solid fa-palette"></i>';
+
+    let dragging = false;
+    let moved = false;
+    let startClientX = 0;
+    let startClientY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+    let activePointerId = null;
+
+    ball.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        dragging = true;
+        moved = false;
+        activePointerId = e.pointerId;
+        startClientX = e.clientX;
+        startClientY = e.clientY;
+        const rect = ball.getBoundingClientRect();
+        origLeft = rect.left;
+        origTop = rect.top;
+        ball.classList.add('is-dragging');
+        try {
+            ball.setPointerCapture?.(e.pointerId);
+        } catch {
+            // ignore
+        }
+    });
+
+    ball.addEventListener('pointermove', (e) => {
+        if (!dragging || e.pointerId !== activePointerId) return;
+        const dx = e.clientX - startClientX;
+        const dy = e.clientY - startClientY;
+        if (!moved && Math.hypot(dx, dy) >= 7) {
+            moved = true;
+        }
+        if (!moved) return;
+
+        const vw = window.visualViewport?.width || window.innerWidth || 360;
+        const vh = window.visualViewport?.height || window.innerHeight || 640;
+        const size = ball.offsetWidth || 44;
+        const margin = 6;
+        const nextX = Math.max(margin, Math.min(vw - size - margin, Math.round(origLeft + dx)));
+        const nextY = Math.max(margin, Math.min(vh - size - margin, Math.round(origTop + dy)));
+        ball.style.left = `${nextX}px`;
+        ball.style.top = `${nextY}px`;
+    });
+
+    const finishPointer = (e) => {
+        if (!dragging || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+        dragging = false;
+        activePointerId = null;
+        ball.classList.remove('is-dragging');
+        try {
+            ball.releasePointerCapture?.(e.pointerId);
+        } catch {
+            // ignore
+        }
+
+        if (moved) {
+            const vw = window.visualViewport?.width || window.innerWidth || 360;
+            const vh = window.visualViewport?.height || window.innerHeight || 640;
+            const size = ball.offsetWidth || 44;
+            const rect = ball.getBoundingClientRect();
+            let finalX = rect.left;
+            // 靠近屏幕左右边缘 24px 内自动贴边停靠
+            if (finalX <= 24) finalX = 8;
+            else if (vw - (finalX + size) <= 24) finalX = vw - size - 8;
+            const finalY = Math.max(8, Math.min(vh - size - 8, rect.top));
+            ball.style.left = `${Math.round(finalX)}px`;
+            ball.style.top = `${Math.round(finalY)}px`;
+
+            s.floatingBallPos = {
+                xRatio: vw > size ? finalX / (vw - size) : 0.95,
+                yRatio: vh > size ? finalY / (vh - size) : 0.68,
+            };
+            saveSettingsDebounced();
+            return;
+        }
+
+        // 未发生拖拽 -> 单击切换打开/关闭极简面板
+        const openOverlay = document.querySelector('.st-chatu8-lite-overlay');
+        if (openOverlay) {
+            openOverlay.querySelector('[data-role="lite-close"]')?.click();
+        } else {
+            launchLiteHub(null, false);
+        }
+    };
+
+    ball.addEventListener('pointerup', finishPointer);
+    ball.addEventListener('pointercancel', finishPointer);
+
+    document.body.appendChild(ball);
+    floatingBallEl = ball;
+    clampFloatingBallPosition(ball);
 }
 
 /**
@@ -1578,7 +1732,10 @@ function startObservers() {
     document.addEventListener('keyup', scheduleSelectionBarUpdate);
     document.addEventListener('selectionchange', scheduleSelectionBarUpdate);
     document.addEventListener('scroll', hideSelectionBar, true);
-    window.addEventListener('resize', hideSelectionBar);
+    window.addEventListener('resize', () => {
+        hideSelectionBar();
+        if (floatingBallEl) clampFloatingBallPosition(floatingBallEl);
+    });
 
     eventSource.on(event_types.CHAT_CHANGED, () => {
         hideSelectionBar();
@@ -1607,6 +1764,7 @@ function syncSettingsUI() {
     };
     bindVal('chatu8_para_enabled', s.enabled);
     bindVal('chatu8_para_auto_check_update', s.autoCheckUpdate);
+    bindVal('chatu8_para_floating_ball', s.floatingBallEnabled !== false);
     bindVal('chatu8_para_wand_menu', s.wandMenuEnabled);
     bindVal('chatu8_para_hide_complex_tabs', s.hideComplexChatu8Tabs);
     bindVal('chatu8_para_selection_bar', s.selectionBarEnabled);
@@ -1646,6 +1804,7 @@ async function initSettingsUI() {
     const s = getSettings();
     syncSettingsUI();
     applyNavFilterClass();
+    syncFloatingBall();
     syncWandMenuEntry();
     renderUpdateStatusUI();
 
@@ -1664,6 +1823,7 @@ async function initSettingsUI() {
         if (!s.enabled) hideSelectionBar();
     });
     bindCheckbox('chatu8_para_auto_check_update', 'autoCheckUpdate');
+    bindCheckbox('chatu8_para_floating_ball', 'floatingBallEnabled', syncFloatingBall);
     bindCheckbox('chatu8_para_wand_menu', 'wandMenuEnabled', syncWandMenuEntry);
     bindCheckbox('chatu8_para_hide_complex_tabs', 'hideComplexChatu8Tabs', applyNavFilterClass);
     bindCheckbox('chatu8_para_selection_bar', 'selectionBarEnabled', () => {
@@ -1682,6 +1842,9 @@ async function initSettingsUI() {
     });
     document.getElementById('chatu8_para_quick_import')?.addEventListener('click', () => {
         launchLiteHub('quickstart', true);
+    });
+    document.getElementById('chatu8_para_open_cache_mgr')?.addEventListener('click', () => {
+        launchLiteHub('cache', false);
     });
     document.getElementById('chatu8_para_quick_export')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
