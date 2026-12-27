@@ -23,15 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js?v=1.4.0';
+} from './core.js?v=1.3.2';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.0';
+} from './lite-hub.js?v=1.3.2';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.0';
+const PLUGIN_VERSION = '1.3.2';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -60,9 +60,6 @@ const DEFAULT_SETTINGS = {
     singleImageOnly: true,
     lockAnchor: true,
     promptTemplate: DEFAULT_PROMPT_TEMPLATE,
-    workshopRepo: 'miaomu216/st-chatu8-paragraph-draw',
-    workshopRoute: 'auto',
-    installedWorkshopPacks: {},
 };
 
 let activeJob = null;
@@ -1842,9 +1839,6 @@ async function initSettingsUI() {
 
     document.getElementById('chatu8_para_open_lite_hub')?.addEventListener('click', () => {
         launchLiteHub('quickstart', false);
-    });
-    document.getElementById('chatu8_para_open_workshop')?.addEventListener('click', () => {
-        launchLiteHub('workshop', false);
     });
     document.getElementById('chatu8_para_quick_import')?.addEventListener('click', () => {
         launchLiteHub('quickstart', true);
