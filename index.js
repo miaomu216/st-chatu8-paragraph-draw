@@ -23,15 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js?v=1.4.5';
+} from './core.js?v=1.4.6';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.5';
+} from './lite-hub.js?v=1.4.6';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.5';
+const PLUGIN_VERSION = '1.4.6';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -1409,9 +1409,12 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
                 <div class="st-chatu8-para-custom-quote">${escapeHtml(preselectedText.trim())}</div>
             ` : `
                 <div class="st-chatu8-para-hint-row">
-                    <span>点击下方段落选中（支持单选或多选连续段落）：</span>
+                    <span>点选或按住上下滑动连选（手机端沿左侧序号列可直接滑选）：</span>
                     <div class="st-chatu8-para-quick-actions">
-                        <button type="button" class="st-chatu8-para-mini-btn" data-role="clear-selection">清空选择</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="toggle-swipe-mode" title="开启后在段落正文任意位置上下滑动均可直接连选">🖐️ 全区滑选</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="fill-range" title="已点选首尾两段时，一键补齐中间所有段落">↔️ 补齐区间</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="select-all">全选</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-role="clear-selection">清空</button>
                     </div>
                 </div>
                 <div class="st-chatu8-para-list"></div>
@@ -1475,7 +1478,10 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
     const demandInput = modal.querySelector('#st-chatu8-para-demand-input');
     const optsSummaryText = modal.querySelector('[data-role="opts-summary-text"]');
 
+    let cleanupSlideListeners = () => {};
+
     const closeModal = () => {
+        cleanupSlideListeners();
         unbindViewport();
         document.removeEventListener('keydown', onKeyDown);
         overlay.remove();
@@ -1552,6 +1558,18 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
         });
     } else {
         const listEl = modal.querySelector('.st-chatu8-para-list');
+        const itemEls = [];
+        let lastClickedAnchorIdx = null;
+        let fullAreaSwipeMode = false;
+        let suppressClickUntil = 0;
+
+        const syncItemSelectionDom = () => {
+            for (let i = 0; i < itemEls.length; i++) {
+                itemEls[i].classList.toggle('selected', selectedIndices.has(i));
+            }
+            updateStatus();
+        };
+
         if (paragraphs.length === 0) {
             listEl.innerHTML = '<div style="opacity:0.7;padding:18px;text-align:center;">未在该楼层识别到有效正文段落。</div>';
         } else {
@@ -1561,30 +1579,305 @@ function openParagraphModal({ mesId, mesTextEl, preselectedText = '' }) {
                 item.className = 'st-chatu8-para-item';
                 item.dataset.idx = String(idx);
                 item.innerHTML = `
-                    <span class="st-chatu8-para-index">${idx + 1}</span>
+                    <span class="st-chatu8-para-index-rail" data-slide-rail="1" title="按住上下滑动可连续选择或取消段落">
+                        <span class="st-chatu8-para-index">${idx + 1}</span>
+                    </span>
                     <div class="st-chatu8-para-text-wrap">
                         <div class="st-chatu8-para-text">${escapeHtml(p.displayText)}</div>
                         ${p.hasExistingImage ? '<span class="st-chatu8-para-badge"><i class="fa-regular fa-image"></i> 已有配图</span>' : ''}
                     </div>
                 `;
-                item.addEventListener('click', () => {
+                item.addEventListener('click', (e) => {
+                    if (Date.now() < suppressClickUntil) {
+                        e.preventDefault();
+                        return;
+                    }
+                    if (e.shiftKey && lastClickedAnchorIdx !== null) {
+                        const lo = Math.min(lastClickedAnchorIdx, idx);
+                        const hi = Math.max(lastClickedAnchorIdx, idx);
+                        for (let i = lo; i <= hi; i++) {
+                            selectedIndices.add(i);
+                        }
+                        syncItemSelectionDom();
+                        return;
+                    }
                     if (selectedIndices.has(idx)) {
                         selectedIndices.delete(idx);
-                        item.classList.remove('selected');
                     } else {
                         selectedIndices.add(idx);
-                        item.classList.add('selected');
                     }
-                    updateStatus();
+                    lastClickedAnchorIdx = idx;
+                    syncItemSelectionDom();
                 });
+                itemEls.push(item);
                 listEl.appendChild(item);
             });
+
+            // 滑动连选核心引擎（兼容桌面鼠标拖拽 + 手机左侧序号列即刻滑选 + 正文短按 200ms 激活滑选 + 边缘自动滚屏）
+            let slideActive = false;
+            let slideAnchorIdx = -1;
+            let slideCurrentIdx = -1;
+            let slideTargetState = true;
+            let slideBaseSnapshot = new Set();
+            let pointerLastY = 0;
+            let autoScrollRaf = 0;
+            let touchHoldTimer = 0;
+            let mousePending = false;
+            let mouseStartX = 0;
+            let mouseStartY = 0;
+            let touchStartX = 0;
+            let touchStartY = 0;
+
+            const applySlideRange = (nextIdx) => {
+                if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= itemEls.length) return;
+                if (nextIdx === slideCurrentIdx && slideActive) return;
+                slideCurrentIdx = nextIdx;
+                const lo = Math.min(slideAnchorIdx, slideCurrentIdx);
+                const hi = Math.max(slideAnchorIdx, slideCurrentIdx);
+                selectedIndices.clear();
+                for (const saved of slideBaseSnapshot) {
+                    selectedIndices.add(saved);
+                }
+                for (let i = lo; i <= hi; i++) {
+                    if (slideTargetState) selectedIndices.add(i);
+                    else selectedIndices.delete(i);
+                }
+                syncItemSelectionDom();
+            };
+
+            const resolveIdxAtClientPoint = (clientX, clientY) => {
+                const hit = document.elementFromPoint(clientX, clientY)?.closest?.('.st-chatu8-para-item');
+                if (hit && listEl.contains(hit)) {
+                    const parsed = Number(hit.dataset.idx);
+                    if (Number.isInteger(parsed)) return parsed;
+                }
+                // 落入卡片间隙或序号边缘时按纵向坐标匹配最近段落卡片
+                const listRect = listEl.getBoundingClientRect();
+                const clampedY = Math.max(listRect.top + 2, Math.min(listRect.bottom - 2, clientY));
+                for (let i = 0; i < itemEls.length; i++) {
+                    const r = itemEls[i].getBoundingClientRect();
+                    if (clampedY >= r.top - 5 && clampedY <= r.bottom + 5) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+
+            const stopAutoScroll = () => {
+                if (autoScrollRaf) {
+                    cancelAnimationFrame(autoScrollRaf);
+                    autoScrollRaf = 0;
+                }
+            };
+
+            const tickAutoScroll = () => {
+                if (!slideActive) {
+                    autoScrollRaf = 0;
+                    return;
+                }
+                const rect = listEl.getBoundingClientRect();
+                const edgeZone = 38;
+                let delta = 0;
+                if (pointerLastY < rect.top + edgeZone) {
+                    delta = -Math.ceil(((rect.top + edgeZone - pointerLastY) / edgeZone) * 11);
+                } else if (pointerLastY > rect.bottom - edgeZone) {
+                    delta = Math.ceil(((pointerLastY - (rect.bottom - edgeZone)) / edgeZone) * 11);
+                }
+                if (delta !== 0) {
+                    const prevTop = listEl.scrollTop;
+                    listEl.scrollTop += delta;
+                    if (listEl.scrollTop !== prevTop) {
+                        const probeX = rect.left + Math.min(60, rect.width * 0.3);
+                        const probeY = delta < 0 ? rect.top + 10 : rect.bottom - 10;
+                        const hitIdx = resolveIdxAtClientPoint(probeX, probeY);
+                        if (hitIdx >= 0) applySlideRange(hitIdx);
+                    }
+                }
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            };
+
+            const beginSlideSession = (startIdx, clientY, vibrate = false) => {
+                slideBaseSnapshot = new Set(selectedIndices);
+                slideAnchorIdx = startIdx;
+                slideCurrentIdx = -1;
+                slideTargetState = !slideBaseSnapshot.has(startIdx);
+                slideActive = true;
+                pointerLastY = clientY;
+                lastClickedAnchorIdx = startIdx;
+                listEl.classList.add('is-slide-selecting');
+                if (vibrate && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                    try {
+                        navigator.vibrate(10);
+                    } catch {
+                        // ignore
+                    }
+                }
+                applySlideRange(startIdx);
+                if (!autoScrollRaf) {
+                    autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+                }
+            };
+
+            const finishSlideSession = () => {
+                if (touchHoldTimer) {
+                    clearTimeout(touchHoldTimer);
+                    touchHoldTimer = 0;
+                }
+                mousePending = false;
+                if (!slideActive) return;
+                slideActive = false;
+                stopAutoScroll();
+                listEl.classList.remove('is-slide-selecting');
+                suppressClickUntil = Date.now() + 380;
+            };
+
+            // 1. 桌面端鼠标按住拖动连选
+            const onMouseMove = (e) => {
+                if (!mousePending && !slideActive) return;
+                pointerLastY = e.clientY;
+                const hitIdx = resolveIdxAtClientPoint(e.clientX, e.clientY);
+                if (!slideActive && mousePending) {
+                    const moved = Math.hypot(e.clientX - mouseStartX, e.clientY - mouseStartY);
+                    if (moved >= 6 || (hitIdx >= 0 && hitIdx !== slideAnchorIdx)) {
+                        beginSlideSession(slideAnchorIdx, e.clientY, false);
+                    }
+                }
+                if (slideActive && hitIdx >= 0) {
+                    e.preventDefault();
+                    applySlideRange(hitIdx);
+                }
+            };
+
+            const onMouseUp = () => {
+                mousePending = false;
+                if (slideActive) {
+                    finishSlideSession();
+                }
+            };
+
+            listEl.addEventListener('mousedown', (e) => {
+                if (e.button !== 0 || e.shiftKey) return;
+                const card = e.target.closest('.st-chatu8-para-item');
+                if (!card || !listEl.contains(card)) return;
+                const idx = Number(card.dataset.idx);
+                if (!Number.isInteger(idx)) return;
+                mousePending = true;
+                slideAnchorIdx = idx;
+                mouseStartX = e.clientX;
+                mouseStartY = e.clientY;
+            });
+
+            // 2. 手机/平板触屏滑选：左侧序号列或「全区滑选」模式 0 延迟即刻滑选；正文区域短按 200ms 自动转入滑选（快划照常顺畅滚屏）
+            listEl.addEventListener(
+                'touchstart',
+                (e) => {
+                    if (e.touches.length !== 1) return;
+                    const t = e.touches[0];
+                    const card = e.target.closest('.st-chatu8-para-item');
+                    if (!card || !listEl.contains(card)) return;
+                    const idx = Number(card.dataset.idx);
+                    if (!Number.isInteger(idx)) return;
+
+                    touchStartX = t.clientX;
+                    touchStartY = t.clientY;
+                    const onRail = Boolean(e.target.closest('[data-slide-rail]'));
+
+                    if (touchHoldTimer) {
+                        clearTimeout(touchHoldTimer);
+                        touchHoldTimer = 0;
+                    }
+
+                    if (onRail || fullAreaSwipeMode) {
+                        e.preventDefault();
+                        beginSlideSession(idx, t.clientY, false);
+                    } else {
+                        touchHoldTimer = window.setTimeout(() => {
+                            touchHoldTimer = 0;
+                            beginSlideSession(idx, t.clientY, true);
+                        }, 210);
+                    }
+                },
+                { passive: false },
+            );
+
+            const onTouchMove = (e) => {
+                if (!e.touches || e.touches.length !== 1) return;
+                const t = e.touches[0];
+                if (!slideActive) {
+                    if (touchHoldTimer) {
+                        const moved = Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY);
+                        if (moved > 10) {
+                            clearTimeout(touchHoldTimer);
+                            touchHoldTimer = 0;
+                        }
+                    }
+                    return;
+                }
+                if (e.cancelable) e.preventDefault();
+                pointerLastY = t.clientY;
+                const hitIdx = resolveIdxAtClientPoint(t.clientX, t.clientY);
+                if (hitIdx >= 0) {
+                    applySlideRange(hitIdx);
+                }
+            };
+
+            const onTouchEnd = () => {
+                if (touchHoldTimer) {
+                    clearTimeout(touchHoldTimer);
+                    touchHoldTimer = 0;
+                }
+                if (slideActive) {
+                    finishSlideSession();
+                }
+            };
+
+            window.addEventListener('mousemove', onMouseMove);
+            window.addEventListener('mouseup', onMouseUp);
+            listEl.addEventListener('touchmove', onTouchMove, { passive: false });
+            window.addEventListener('touchend', onTouchEnd);
+            window.addEventListener('touchcancel', onTouchEnd);
+
+            cleanupSlideListeners = () => {
+                finishSlideSession();
+                window.removeEventListener('mousemove', onMouseMove);
+                window.removeEventListener('mouseup', onMouseUp);
+                window.removeEventListener('touchend', onTouchEnd);
+                window.removeEventListener('touchcancel', onTouchEnd);
+            };
         }
+
+        const swipeModeBtn = modal.querySelector('[data-role="toggle-swipe-mode"]');
+        swipeModeBtn?.addEventListener('click', () => {
+            fullAreaSwipeMode = !fullAreaSwipeMode;
+            swipeModeBtn.classList.toggle('chip-active', fullAreaSwipeMode);
+            listEl.classList.toggle('force-touch-swipe', fullAreaSwipeMode);
+        });
+
+        modal.querySelector('[data-role="fill-range"]')?.addEventListener('click', () => {
+            if (selectedIndices.size < 2) {
+                toastr.info('请先点选一头一尾两个段落，即可一键补齐中间所有段落', '区间补齐');
+                return;
+            }
+            const sorted = [...selectedIndices].sort((a, b) => a - b);
+            const lo = sorted[0];
+            const hi = sorted[sorted.length - 1];
+            for (let i = lo; i <= hi; i++) {
+                selectedIndices.add(i);
+            }
+            syncItemSelectionDom();
+        });
+
+        modal.querySelector('[data-role="select-all"]')?.addEventListener('click', () => {
+            for (let i = 0; i < itemEls.length; i++) {
+                selectedIndices.add(i);
+            }
+            syncItemSelectionDom();
+        });
 
         modal.querySelector('[data-role="clear-selection"]')?.addEventListener('click', () => {
             selectedIndices.clear();
-            listEl.querySelectorAll('.st-chatu8-para-item.selected').forEach((el) => el.classList.remove('selected'));
-            updateStatus();
+            lastClickedAnchorIdx = null;
+            syncItemSelectionDom();
         });
     }
 

@@ -466,6 +466,7 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
 .st-chatu8-para-quick-actions {
     display: flex;
     gap: 6px;
+    flex-wrap: wrap;
 }
 
 .st-chatu8-para-mini-btn {
@@ -503,7 +504,19 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
+    overflow-anchor: none;
     padding-right: 4px;
+}
+
+.st-chatu8-para-list.is-slide-selecting {
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: ns-resize;
+}
+
+.st-chatu8-para-list.force-touch-swipe,
+.st-chatu8-para-list.force-touch-swipe .st-chatu8-para-item {
+    touch-action: none;
 }
 
 .st-chatu8-para-item {
@@ -514,11 +527,13 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
     gap: 10px;
     padding: 10px 12px;
     border-radius: 10px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
-    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(148, 163, 184, 0.28));
+    background: var(--SmartThemeChatTintColor, rgba(148, 163, 184, 0.06));
     cursor: pointer;
     touch-action: manipulation;
-    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
     text-align: left;
     line-height: 1.55;
     font-size: 13.5px;
@@ -532,8 +547,20 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
 
 .st-chatu8-para-item.selected {
     border-color: #8b5cf6;
-    background: rgba(139, 92, 246, 0.18);
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(99, 102, 241, 0.08));
     box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.35);
+}
+
+/* 左侧连续滑选轨道：覆盖卡片整高左侧宽触控区，手机端上下一划即连选 */
+.st-chatu8-para-index-rail {
+    flex-shrink: 0;
+    align-self: stretch;
+    display: flex;
+    align-items: flex-start;
+    padding: 10px 8px 10px 12px;
+    margin: -10px -4px -10px -12px;
+    touch-action: none;
+    cursor: ns-resize;
 }
 
 .st-chatu8-para-index {
@@ -546,14 +573,17 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
     justify-content: center;
     font-size: 11.5px;
     font-weight: 700;
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(139, 92, 246, 0.12);
+    border: 1px solid rgba(139, 92, 246, 0.28);
     color: inherit;
-    opacity: 0.85;
+    opacity: 0.92;
     margin-top: 1px;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .st-chatu8-para-item.selected .st-chatu8-para-index {
-    background: #8b5cf6;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    border-color: transparent;
     color: #fff;
     opacity: 1;
 }
@@ -574,6 +604,11 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
 
 .st-chatu8-para-item.selected .st-chatu8-para-text {
     -webkit-line-clamp: unset;
+}
+
+/* 正在滑动连选过程中锁死 4 行高度，防止长段落中途展开导致手指下方卡片跳位；松手后自然展开 */
+.st-chatu8-para-list.is-slide-selecting .st-chatu8-para-item.selected .st-chatu8-para-text {
+    -webkit-line-clamp: 4;
 }
 
 .st-chatu8-para-badge {
