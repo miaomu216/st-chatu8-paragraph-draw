@@ -100,6 +100,9 @@ export function sanitizeChatu8ConfigForShare(rawChatu8Settings, {
     let scrubbedUrlCount = 0;
     let strippedMediaCount = 0;
 
+    // 剥离作者本地酒馆服务端图片路径映射表（本地 /user/images/... 路径在群友电脑上不存在，且会阻断智绘姬回退读取 IndexedDB）
+    delete clone.configImageStorage;
+
     for (const key of Object.keys(clone)) {
         if (!includeModules.nai && MODULE_KEY_MATCHERS.nai.test(key)) {
             delete clone[key];
@@ -793,10 +796,365 @@ async function collectLiveSecretsFromBackend() {
     return secrets;
 }
 
+const CHATU8_IMG_DB_NAME = 'chatu8_config_images';
+const CHATU8_IMG_DB_VERSION = 2;
+const CHATU8_IMG_STORE_NAME = 'config_images';
+const CFG_IMG_ID_RE = /^cfgimg_[A-Za-z0-9_-]+$/;
+
+/**
+ * 收集脱敏后配置中引用的全部角色预览图、服装预览图与画师串预设预览图 ID
+ */
+export function collectReferencedConfigImageIds(sanitizedConfig) {
+    const ids = new Set();
+    if (!sanitizedConfig || typeof sanitizedConfig !== 'object') return ids;
+
+    const addId = (candidate) => {
+        if (typeof candidate !== 'string') return;
+        const trimmed = candidate.trim();
+        if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('cfgfile_')) return;
+        ids.add(trimmed);
+    };
+
+    // 1. 显式提取角色预设预览图 (photoMedia / photoImageIds / selectedPhotoId / avatarId)
+    const charPresets = sanitizedConfig.characterPresets;
+    if (charPresets && typeof charPresets === 'object') {
+        for (const preset of Object.values(charPresets)) {
+            if (!preset || typeof preset !== 'object') continue;
+            if (Array.isArray(preset.photoMedia)) {
+                for (const item of preset.photoMedia) {
+                    if (item && typeof item === 'object') addId(item.id);
+                }
+            }
+            if (Array.isArray(preset.photoImageIds)) {
+                preset.photoImageIds.forEach(addId);
+            }
+            addId(preset.selectedPhotoId);
+            addId(preset.avatarId);
+        }
+    }
+
+    // 2. 显式提取服装预设预览图 (photoImageIds / photoImageId)
+    const outfitPresets = sanitizedConfig.outfitPresets;
+    if (outfitPresets && typeof outfitPresets === 'object') {
+        for (const preset of Object.values(outfitPresets)) {
+            if (!preset || typeof preset !== 'object') continue;
+            if (Array.isArray(preset.photoImageIds)) {
+                preset.photoImageIds.forEach(addId);
+            }
+            addId(preset.photoImageId);
+        }
+    }
+
+    // 3. 显式提取画师串预设预览图 (yushe[*].previewImageId)
+    const yushePresets = sanitizedConfig.yushe;
+    if (yushePresets && typeof yushePresets === 'object') {
+        for (const preset of Object.values(yushePresets)) {
+            if (preset && typeof preset === 'object') {
+                addId(preset.previewImageId);
+            }
+        }
+    }
+
+    // 4. 递归兜底扫描所有其余 cfgimg_* 引用（如配置档案或其他图像槽位）
+    const scanTree = (node) => {
+        if (!node) return;
+        if (typeof node === 'string') {
+            const t = node.trim();
+            if (CFG_IMG_ID_RE.test(t)) ids.add(t);
+            return;
+        }
+        if (Array.isArray(node)) {
+            node.forEach(scanTree);
+            return;
+        }
+        if (typeof node === 'object') {
+            for (const [k, v] of Object.entries(node)) {
+                if (k === 'configImageStorage') continue;
+                scanTree(v);
+            }
+        }
+    };
+    scanTree(sanitizedConfig);
+
+    return ids;
+}
+
+function openChatu8ImageDB() {
+    return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined' || !indexedDB) {
+            reject(new Error('IndexedDB 不可用'));
+            return;
+        }
+        const req = indexedDB.open(CHATU8_IMG_DB_NAME, CHATU8_IMG_DB_VERSION);
+        req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(CHATU8_IMG_STORE_NAME)) {
+                db.createObjectStore(CHATU8_IMG_STORE_NAME, { keyPath: 'id' });
+            }
+        };
+        req.onsuccess = (ev) => resolve(ev.target.result);
+        req.onerror = () => {
+            // 若未来智绘姬升级了更高版本的 IndexedDB，无版本号打开当前最高版本
+            const fallbackReq = indexedDB.open(CHATU8_IMG_DB_NAME);
+            fallbackReq.onsuccess = (ev2) => resolve(ev2.target.result);
+            fallbackReq.onerror = (ev2) => reject(ev2.target.error);
+        };
+    });
+}
+
+async function rawBinaryToDataUrl(rawData, mimeType = 'image/png') {
+    if (!rawData) return null;
+    if (typeof rawData === 'string') {
+        const trimmed = rawData.trim();
+        if (!trimmed) return null;
+        return trimmed.startsWith('data:') ? trimmed : `data:${mimeType};base64,${trimmed}`;
+    }
+
+    let blob = null;
+    if (typeof Blob !== 'undefined' && rawData instanceof Blob) {
+        blob = rawData.type ? rawData : new Blob([rawData], { type: mimeType });
+    } else if (rawData instanceof ArrayBuffer || ArrayBuffer.isView(rawData)) {
+        const buf = rawData instanceof ArrayBuffer
+            ? rawData
+            : rawData.buffer.slice(rawData.byteOffset, rawData.byteOffset + rawData.byteLength);
+        if (typeof Blob !== 'undefined' && typeof FileReader !== 'undefined') {
+            blob = new Blob([buf], { type: mimeType });
+        } else if (typeof Buffer !== 'undefined') {
+            return `data:${mimeType};base64,${Buffer.from(buf).toString('base64')}`;
+        }
+    }
+
+    if (!blob) return null;
+    if (typeof FileReader !== 'undefined') {
+        return await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+    if (typeof Buffer !== 'undefined') {
+        const ab = await blob.arrayBuffer();
+        return `data:${blob.type || mimeType};base64,${Buffer.from(ab).toString('base64')}`;
+    }
+    return null;
+}
+
+export function dataUrlToImageRecordPayload(rawStr) {
+    if (typeof rawStr !== 'string' || !rawStr.trim()) return null;
+    const trimmed = rawStr.trim();
+    let mimeType = 'image/png';
+    let b64 = trimmed;
+
+    if (trimmed.startsWith('data:')) {
+        const commaIdx = trimmed.indexOf(',');
+        if (commaIdx === -1) return null;
+        const header = trimmed.slice(5, commaIdx);
+        const mimeMatch = header.match(/^([^;]+)/);
+        if (mimeMatch && mimeMatch[1]) {
+            mimeType = mimeMatch[1].trim();
+        }
+        b64 = trimmed.slice(commaIdx + 1);
+    }
+
+    b64 = b64.replace(/\s+/g, '');
+    if (!b64) return null;
+
+    let arrayBuffer = null;
+    if (typeof atob === 'function') {
+        const bin = atob(b64);
+        const len = bin.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+            bytes[i] = bin.charCodeAt(i);
+        }
+        arrayBuffer = bytes.buffer;
+    } else if (typeof Buffer !== 'undefined') {
+        const buf = Buffer.from(b64, 'base64');
+        arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    }
+
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) return null;
+    const ext = ((mimeType.split('/')[1] || 'png').split('+')[0]).replace(/[^a-z0-9]/gi, '') || 'png';
+    return {
+        arrayBuffer,
+        mimeType,
+        ext,
+        size: arrayBuffer.byteLength,
+    };
+}
+
+/**
+ * 从智绘姬服务端路径 (configImageStorage) 或 IndexedDB (chatu8_config_images) 批量导出预览图 Base64
+ */
+export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
+    const out = {};
+    const idList = [...imageIds];
+    if (!idList.length) return out;
+
+    const serverMap = rawChatu8Settings?.configImageStorage || {};
+    const remainingForIdb = [];
+
+    // 1. 优先尝试从酒馆服务端配置图片路径读取（若作者开启了“缓存图片到酒馆”）
+    for (const id of idList) {
+        const serverEntry = serverMap?.[id];
+        if (serverEntry?.path && typeof fetch === 'function') {
+            try {
+                const res = await fetch(serverEntry.path);
+                if (res.ok) {
+                    const blob = await res.blob();
+                    const kind = serverEntry.kind || (id.startsWith('cfgfile_') ? 'audio' : 'image');
+                    if (kind !== 'audio') {
+                        const dataUrl = await rawBinaryToDataUrl(blob, serverEntry.mimeType || blob.type || 'image/png');
+                        if (dataUrl) {
+                            out[id] = dataUrl;
+                            continue;
+                        }
+                    }
+                }
+            } catch (err) {
+                console.warn(`[st-chatu8-lite] 从服务端路径读取预览图 ${id} 失败，回退尝试 IndexedDB:`, err);
+            }
+        }
+        remainingForIdb.push(id);
+    }
+
+    if (!remainingForIdb.length) return out;
+
+    // 2. 从 IndexedDB chatu8_config_images -> config_images 批量读取
+    let db = null;
+    try {
+        db = await openChatu8ImageDB();
+        if (!db.objectStoreNames.contains(CHATU8_IMG_STORE_NAME)) {
+            return out;
+        }
+        for (const id of remainingForIdb) {
+            try {
+                const entry = await new Promise((resolve, reject) => {
+                    const tx = db.transaction([CHATU8_IMG_STORE_NAME], 'readonly');
+                    const store = tx.objectStore(CHATU8_IMG_STORE_NAME);
+                    const req = store.get(id);
+                    req.onsuccess = (ev) => resolve(ev.target.result);
+                    req.onerror = (ev) => reject(ev.target.error);
+                });
+                if (!entry) continue;
+
+                let target = entry;
+                if (
+                    entry.data &&
+                    typeof entry.data === 'object' &&
+                    !(typeof Blob !== 'undefined' && entry.data instanceof Blob) &&
+                    !(entry.data instanceof ArrayBuffer) &&
+                    !ArrayBuffer.isView(entry.data) &&
+                    'data' in entry.data
+                ) {
+                    target = entry.data;
+                }
+
+                const kind = target.kind || entry.kind || (id.startsWith('cfgfile_') ? 'audio' : 'image');
+                if (kind === 'audio') continue;
+
+                const mimeType = target.mimeType || entry.mimeType || 'image/png';
+                const rawData = target.data !== undefined ? target.data : entry.data;
+                const dataUrl = await rawBinaryToDataUrl(rawData, mimeType);
+                if (dataUrl) {
+                    out[id] = dataUrl;
+                }
+            } catch (err) {
+                console.warn(`[st-chatu8-lite] 读取 IndexedDB 预览图 ${id} 失败:`, err);
+            }
+        }
+    } catch (err) {
+        console.warn('[st-chatu8-lite] 打开 chatu8_config_images 数据库读取预览图失败:', err);
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+
+    return out;
+}
+
+/**
+ * 将分享包内携带的预览图批量还原至群友本地 IndexedDB (chatu8_config_images -> config_images)
+ */
+export async function restoreChatu8ConfigImages(imagesMap, targetChatu8Settings) {
+    if (!imagesMap || typeof imagesMap !== 'object') return 0;
+    const entries = Object.entries(imagesMap).filter(([id, val]) => id && typeof val === 'string' && val.trim());
+    if (!entries.length) return 0;
+
+    const prepared = [];
+    for (const [id, dataUrl] of entries) {
+        try {
+            const payload = dataUrlToImageRecordPayload(dataUrl);
+            if (!payload) continue;
+            prepared.push({
+                id,
+                data: payload.arrayBuffer,
+                kind: 'image',
+                mimeType: payload.mimeType,
+                fileName: `${id}.${payload.ext}`,
+                size: payload.size,
+                date: Date.now(),
+            });
+        } catch (err) {
+            console.warn(`[st-chatu8-lite] 解析导入预览图 ${id} 失败:`, err);
+        }
+    }
+
+    if (!prepared.length) return 0;
+
+    let db = null;
+    let writtenCount = 0;
+    try {
+        db = await openChatu8ImageDB();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction([CHATU8_IMG_STORE_NAME], 'readwrite');
+            const store = tx.objectStore(CHATU8_IMG_STORE_NAME);
+            for (const rec of prepared) {
+                store.put(rec);
+                writtenCount++;
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = (ev) => reject(ev.target.error);
+            tx.onabort = (ev) => reject(ev.target.error || new Error('IndexedDB 写入事务中断'));
+        });
+
+        // 若目标配置中残留有失效的服务端路径记录，清理对应条目以确保智绘姬读取 IndexedDB 中的新图
+        const serverStorage = targetChatu8Settings?.configImageStorage;
+        if (serverStorage && typeof serverStorage === 'object') {
+            for (const rec of prepared) {
+                const existingServer = serverStorage[rec.id];
+                if (existingServer?.path && typeof fetch === 'function') {
+                    const ok = await fetch(existingServer.path, { method: 'HEAD' })
+                        .then((r) => r.ok)
+                        .catch(() => false);
+                    if (!ok) {
+                        delete serverStorage[rec.id];
+                    }
+                }
+            }
+        }
+    } catch (err) {
+        console.error('[st-chatu8-lite] 写入预览图到 IndexedDB 失败:', err);
+        writtenCount = 0;
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            // ignore
+        }
+    }
+
+    return writtenCount;
+}
+
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.2.6',
+    pluginVersion = '1.2.7',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     includeModules = { nai: true, character: true, llm: true, regex: true, para: true },
@@ -816,6 +1174,16 @@ export async function exportDesensitizedBundle({
         includeModules,
     });
 
+    // 从智绘姬 IndexedDB (chatu8_config_images) 或酒馆服务端读取角色/服装/画师串预览图打包进分享包
+    let configImages = {};
+    if (!stripHeavyMedia) {
+        const referencedImageIds = collectReferencedConfigImageIds(sanitized);
+        if (referencedImageIds.size > 0) {
+            configImages = await exportChatu8ConfigImages(referencedImageIds, rawChatu8);
+        }
+    }
+    const exportedImageCount = Object.keys(configImages).length;
+
     const bundle = {
         format: SHARE_BUNDLE_MAGIC,
         exportedAt: new Date().toISOString(),
@@ -827,8 +1195,10 @@ export async function exportDesensitizedBundle({
             scrubbedSecretCount: stats.scrubbedSecretCount,
             scrubbedUrlCount: stats.scrubbedUrlCount,
             strippedMediaCount: stats.strippedMediaCount,
+            exportedImageCount,
         },
         chatu8Settings: sanitized,
+        configImages,
         paragraphDrawSettings: includeModules.para ? JSON.parse(JSON.stringify(getParaSettings() || {})) : null,
     };
 
@@ -846,13 +1216,16 @@ export async function exportDesensitizedBundle({
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
 
+    const imgTip = stripHeavyMedia
+        ? '（已按勾选跳过预览图）'
+        : `，并打包 ${exportedImageCount} 张角色/服装/画风预览图`;
     toastr.success(
-        `已自动剥离 ${stats.scrubbedSecretCount} 处密钥字段（确保 0 密钥外泄），文件已开始下载！`,
+        `已自动剥离 ${stats.scrubbedSecretCount} 处密钥字段${imgTip}，文件已开始下载！`,
         '📦 脱敏配置包导出成功',
-        { timeOut: 6000 },
+        { timeOut: 6500 },
     );
 
-    return { filename, stats, sizeBytes: blob.size };
+    return { filename, stats, exportedImageCount, sizeBytes: blob.size };
 }
 
 // ============================================================================
@@ -862,7 +1235,7 @@ export async function exportDesensitizedBundle({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.2.6',
+    pluginVersion = '1.2.7',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -1190,7 +1563,7 @@ export function openChatu8LiteHub({
                     </label>
                     <label class="st-chatu8-para-option">
                         <input type="checkbox" data-exp-opt="stripHeavyMedia" />
-                        <span>剔除内嵌预览图/参考图 Base64（默认不勾以保留角色预览图）</span>
+                        <span>剔除角色/服装/画风预览图（默认不勾，自动从数据库打包全部预览立绘）</span>
                     </label>
                     <label class="st-chatu8-para-option" style="grid-column: 1 / -1;">
                         <input type="checkbox" data-exp-opt="scrubCustomUrls" />
@@ -1273,27 +1646,36 @@ export function openChatu8LiteHub({
             await saveAllSettings();
         });
 
-        bodyEl.querySelector('[data-action="do-export-share"]')?.addEventListener('click', async () => {
-            const includeModules = {
-                nai: bodyEl.querySelector('[data-exp-mod="nai"]').checked,
-                character: bodyEl.querySelector('[data-exp-mod="character"]').checked,
-                llm: bodyEl.querySelector('[data-exp-mod="llm"]').checked,
-                regex: bodyEl.querySelector('[data-exp-mod="regex"]').checked,
-                para: bodyEl.querySelector('[data-exp-mod="para"]').checked,
-            };
-            const stripHeavyMedia = bodyEl.querySelector('[data-exp-opt="stripHeavyMedia"]').checked;
-            const scrubCustomUrls = bodyEl.querySelector('[data-exp-opt="scrubCustomUrls"]').checked;
-            const shareNote = bodyEl.querySelector('[data-field="exp-note"]').value;
+        bodyEl.querySelector('[data-action="do-export-share"]')?.addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>正在打包配置与预览图...</span>';
+            try {
+                const includeModules = {
+                    nai: bodyEl.querySelector('[data-exp-mod="nai"]').checked,
+                    character: bodyEl.querySelector('[data-exp-mod="character"]').checked,
+                    llm: bodyEl.querySelector('[data-exp-mod="llm"]').checked,
+                    regex: bodyEl.querySelector('[data-exp-mod="regex"]').checked,
+                    para: bodyEl.querySelector('[data-exp-mod="para"]').checked,
+                };
+                const stripHeavyMedia = bodyEl.querySelector('[data-exp-opt="stripHeavyMedia"]').checked;
+                const scrubCustomUrls = bodyEl.querySelector('[data-exp-opt="scrubCustomUrls"]').checked;
+                const shareNote = bodyEl.querySelector('[data-field="exp-note"]').value;
 
-            await exportDesensitizedBundle({
-                getChatu8Settings,
-                getParaSettings,
-                pluginVersion,
-                scrubCustomUrls,
-                stripHeavyMedia,
-                includeModules,
-                shareNote,
-            });
+                await exportDesensitizedBundle({
+                    getChatu8Settings,
+                    getParaSettings,
+                    pluginVersion,
+                    scrubCustomUrls,
+                    stripHeavyMedia,
+                    includeModules,
+                    shareNote,
+                });
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
         });
 
         bodyEl.querySelector('[data-action="pick-import-file"]')?.addEventListener('click', () => {
@@ -1312,6 +1694,14 @@ export function openChatu8LiteHub({
 
         const isLiteBundle = parsed && parsed.format === SHARE_BUNDLE_MAGIC && parsed.chatu8Settings;
         const incomingChatu8 = isLiteBundle ? parsed.chatu8Settings : parsed;
+        const incomingImagesMap =
+            (isLiteBundle && parsed.configImages && typeof parsed.configImages === 'object' ? parsed.configImages : null) ||
+            (parsed && parsed.images && typeof parsed.images === 'object' ? parsed.images : null) ||
+            {};
+        const incomingImageCount = Object.keys(incomingImagesMap).length;
+        const imgCountBadge = incomingImageCount > 0
+            ? ` · 含 ${incomingImageCount} 张预览立绘`
+            : '';
         const noteHtml = isLiteBundle && parsed.note
             ? `<div class="st-chatu8-lite-import-note">📝 分享者备注：${escapeHtml(parsed.note)}</div>`
             : '';
@@ -1322,7 +1712,7 @@ export function openChatu8LiteHub({
         previewBox.style.display = 'block';
         previewBox.innerHTML = `
             <div class="st-chatu8-lite-import-confirm">
-                <div class="st-chatu8-lite-card-title">✅ 已读取配置文件${timeStr}</div>
+                <div class="st-chatu8-lite-card-title">✅ 已读取配置文件${timeStr}${imgCountBadge}</div>
                 ${noteHtml}
                 <div class="st-chatu8-lite-card-desc" style="margin:6px 0;">
                     导入过程会<b>自动保留你本地已填写的 NAI 密钥和 LLM 密钥</b>，绝不会被分享包里的空值覆盖。请选择导入方式：
@@ -1396,6 +1786,10 @@ export function openChatu8LiteHub({
                 }
             }
 
+            if (incomingImageCount > 0) {
+                btn.textContent = `正在写入配置与还原 ${incomingImageCount} 张预览图...`;
+            }
+
             const { sanitized: cleanIncoming } = sanitizeChatu8ConfigForShare(incomingChatu8, {
                 scrubCustomUrls: false,
                 stripHeavyMedia: false,
@@ -1403,6 +1797,11 @@ export function openChatu8LiteHub({
 
             mergeImportedChatu8Config(chatu8Target, cleanIncoming, { mergeMode });
             chatu8Target.mode = 'novelai';
+
+            let restoredImgCount = 0;
+            if (incomingImageCount > 0) {
+                restoredImgCount = await restoreChatu8ConfigImages(incomingImagesMap, chatu8Target);
+            }
 
             if (isLiteBundle && parsed.paragraphDrawSettings && typeof parsed.paragraphDrawSettings === 'object') {
                 const paraTarget = getParaSettings();
@@ -1413,7 +1812,8 @@ export function openChatu8LiteHub({
 
             await saveAllSettings(true);
             pendingImportBundle = null;
-            toastr.success('配置导入成功！即将自动刷新酒馆以完整加载新角色与预设...', '🎉 导入完成');
+            const restoredTip = restoredImgCount > 0 ? `（含 ${restoredImgCount} 张预览图）` : '';
+            toastr.success(`配置导入成功${restoredTip}！即将自动刷新酒馆以完整加载新角色与预设...`, '🎉 导入完成');
             setTimeout(() => {
                 location.reload();
             }, 1000);

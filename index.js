@@ -23,15 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js?v=1.2.6';
+} from './core.js?v=1.2.7';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.2.6';
+} from './lite-hub.js?v=1.2.7';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.2.6';
+const PLUGIN_VERSION = '1.2.7';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -1683,12 +1683,18 @@ async function initSettingsUI() {
     document.getElementById('chatu8_para_quick_import')?.addEventListener('click', () => {
         launchLiteHub('quickstart', true);
     });
-    document.getElementById('chatu8_para_quick_export')?.addEventListener('click', () => {
-        exportDesensitizedBundle({
-            getChatu8Settings,
-            getParaSettings: getSettings,
-            pluginVersion: PLUGIN_VERSION,
-        });
+    document.getElementById('chatu8_para_quick_export')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+            await exportDesensitizedBundle({
+                getChatu8Settings,
+                getParaSettings: getSettings,
+                pluginVersion: PLUGIN_VERSION,
+            });
+        } finally {
+            btn.disabled = false;
+        }
     });
 
     document.getElementById('chatu8_para_check_update')?.addEventListener('click', () => {
