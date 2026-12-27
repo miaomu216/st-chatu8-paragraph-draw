@@ -23,15 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js?v=1.4.3';
+} from './core.js?v=1.4.5';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.3';
+} from './lite-hub.js?v=1.4.5';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.3';
+const PLUGIN_VERSION = '1.4.5';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -629,9 +629,18 @@ async function performPluginUpdate(triggerBtn = null) {
         if (triggerBtn) {
             triggerBtn.textContent = '已更新，刷新中...';
         }
+        // 强制穿透手机浏览器对无版本号入口文件 (index.js / style.css) 的磁盘缓存
+        try {
+            const assetNames = ['./index.js', './style.css', './lite-hub.js', './core.js', './settings.html'];
+            await Promise.allSettled(
+                assetNames.map((rel) => fetch(new URL(rel, import.meta.url).pathname, { cache: 'reload' })),
+            );
+        } catch {
+            // 忽略预刷新异常
+        }
         setTimeout(() => {
             location.reload();
-        }, 1200);
+        }, 800);
     } catch (err) {
         console.error(`[${EXTENSION_NAME}] 执行在线更新失败:`, err);
         toastr.error('请求酒馆更新接口失败，请检查网络连接或服务端日志。', '智绘姬·段落生图助手');

@@ -577,9 +577,24 @@ function collectTagCandidates(primarySelectSnap, fallbackSelectSnap) {
     return list;
 }
 
-function renderTagPickerOptionsHtml(candidates, activeSet, placeholderText) {
-    const opts = [`<option value="">${escapeHtml(placeholderText)}</option>`];
-    for (const name of candidates) {
+export function matchesTagSearchQuery(text, rawQuery) {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (!q) return true;
+    const hay = String(text || '').toLowerCase();
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return tokens.every((tok) => hay.includes(tok));
+}
+
+function renderTagPickerOptionsHtml(candidates, activeSet, placeholderText, filterQuery = '') {
+    const trimmed = String(filterQuery || '').trim();
+    const filtered = trimmed
+        ? candidates.filter((name) => matchesTagSearchQuery(name, trimmed))
+        : candidates;
+    const effectivePh = trimmed
+        ? (filtered.length > 0 ? `➕ 候选库匹配 ${filtered.length} 项（点选直接添加）...` : '（候选库无匹配项）')
+        : placeholderText;
+    const opts = [`<option value="">${escapeHtml(effectivePh)}</option>`];
+    for (const name of filtered) {
         const isAdded = activeSet.has(name);
         const label = isAdded ? `✓ ${name}（已添加）` : name;
         opts.push(`<option value="${escapeHtml(name)}">${escapeHtml(label)}</option>`);
@@ -587,16 +602,65 @@ function renderTagPickerOptionsHtml(candidates, activeSet, placeholderText) {
     return opts.join('');
 }
 
-function renderTagBoxGridItemsHtml(items, itemKind = 'char') {
+function renderTagQuickCandidateMatchesHtml(candidates, activeSet, itemKind = 'char', filterQuery = '') {
+    const trimmed = String(filterQuery || '').trim();
+    if (!trimmed) return '';
+    const unadded = candidates.filter((name) => !activeSet.has(name) && matchesTagSearchQuery(name, trimmed));
+    if (!unadded.length) return '';
+    const noun = itemKind === 'outfit' ? '服装' : '角色';
+    const preview = unadded.slice(0, 18);
+    const kindCls = itemKind === 'outfit' ? 'is-outfit' : '';
+    const pillsHtml = preview
+        .map(
+            (name) =>
+                `<button type="button" class="st-chatu8-lite-tag-quick-pill ${kindCls}" data-tag-quick-add="${escapeHtml(name)}" title="点击立即启用「${escapeHtml(name)}」">+ ${escapeHtml(name)}</button>`,
+        )
+        .join('');
+    const batchBtnHtml =
+        unadded.length >= 2 && unadded.length <= 50
+            ? `<button type="button" class="st-chatu8-lite-tag-quick-all" data-tag-quick-add-all="1">➕ 批量启用全部匹配 (${unadded.length})</button>`
+            : '';
+    const moreHintHtml =
+        unadded.length > preview.length
+            ? `<span class="st-chatu8-lite-muted">等共 ${unadded.length} 个未启用${noun}（也可从上方候选下拉框点选）</span>`
+            : '';
+    return `
+        <div class="st-chatu8-lite-tag-quick-head">
+            <span>候选库匹配未启用${noun}（点击直接添加）：</span>
+            ${batchBtnHtml}
+        </div>
+        <div class="st-chatu8-lite-tag-quick-list">
+            ${pillsHtml}
+            ${moreHintHtml}
+        </div>
+    `;
+}
+
+function renderTagBoxGridItemsHtml(items, itemKind = 'char', filterQuery = '') {
     const noun = itemKind === 'outfit' ? '服装' : '角色';
     if (!items.length) {
-        return `<div class="st-chatu8-lite-tag-empty">暂无已启用${noun}，从上方下拉点选或输入名称即可生成${noun}条目</div>`;
+        return {
+            html: `<div class="st-chatu8-lite-tag-empty">暂无已启用${noun}，从上方下拉点选或输入名称即可生成${noun}条目</div>`,
+            matchedCount: 0,
+        };
     }
+    const trimmed = String(filterQuery || '').trim();
+    const indexed = items
+        .map((name, idx) => ({ name, idx }))
+        .filter((entry) => matchesTagSearchQuery(entry.name, trimmed));
+
+    if (!indexed.length) {
+        return {
+            html: `<div class="st-chatu8-lite-tag-empty">已启用列表中未找到包含「${escapeHtml(trimmed)}」的${noun}</div>`,
+            matchedCount: 0,
+        };
+    }
+
     const iconCls = itemKind === 'outfit' ? 'fa-shirt' : 'fa-user';
     const kindCls = itemKind === 'outfit' ? 'is-outfit' : '';
-    return items
+    const html = indexed
         .map(
-            (name, idx) => `
+            ({ name, idx }) => `
             <div class="st-chatu8-lite-tag-box ${kindCls}">
                 <div class="st-chatu8-lite-tag-box-main">
                     <span class="st-chatu8-lite-tag-box-idx">${idx + 1}</span>
@@ -614,6 +678,7 @@ function renderTagBoxGridItemsHtml(items, itemKind = 'char') {
         `,
         )
         .join('');
+    return { html, matchedCount: indexed.length };
 }
 
 function renderTagBoxEditorHtml({
@@ -628,7 +693,9 @@ function renderTagBoxEditorHtml({
     const items = parseEnableListItems(rawValue);
     const activeSet = new Set(items);
     const noun = itemKind === 'outfit' ? '套服装' : '个角色';
+    const nounShort = itemKind === 'outfit' ? '服装' : '角色';
     const safeCandidatesAttr = escapeHtml(JSON.stringify(candidates));
+    const gridRender = renderTagBoxGridItemsHtml(items, itemKind, '');
 
     return `
         <div class="st-chatu8-lite-tag-editor" data-tag-editor="${escapeHtml(listId)}" data-tag-kind="${escapeHtml(itemKind)}" data-candidates="${safeCandidatesAttr}">
@@ -637,7 +704,7 @@ function renderTagBoxEditorHtml({
             <div class="st-chatu8-lite-tag-toolbar">
                 <div class="st-chatu8-lite-tag-pick-group">
                     <select class="st-chatu8-lite-select" data-tag-picker="${escapeHtml(listId)}" data-placeholder="${escapeHtml(pickerPlaceholder)}">
-                        ${renderTagPickerOptionsHtml(candidates, activeSet, pickerPlaceholder)}
+                        ${renderTagPickerOptionsHtml(candidates, activeSet, pickerPlaceholder, '')}
                     </select>
                     <button type="button" class="st-chatu8-para-mini-btn" data-char-click="${escapeHtml(refreshBtnId)}" title="刷新候选预设列表">
                         <i class="fa-solid fa-arrows-rotate"></i>
@@ -649,16 +716,37 @@ function renderTagBoxEditorHtml({
                 </div>
             </div>
 
+            <div class="st-chatu8-lite-tag-search-row">
+                <i class="fa-solid fa-magnifying-glass st-chatu8-lite-tag-search-icon"></i>
+                <input
+                    type="text"
+                    class="st-chatu8-lite-input st-chatu8-lite-tag-search-input"
+                    data-tag-search="${escapeHtml(listId)}"
+                    placeholder="搜索已启用${nounShort}，或输入关键词筛选候选库一键添加..."
+                    autocomplete="off"
+                />
+                <button
+                    type="button"
+                    class="st-chatu8-lite-tag-search-clear"
+                    data-tag-search-clear="${escapeHtml(listId)}"
+                    style="display:none;"
+                    title="清除搜索词"
+                >&times;</button>
+            </div>
+
+            <div class="st-chatu8-lite-tag-quick-wrap" data-tag-quick-wrap="${escapeHtml(listId)}" style="display:none;"></div>
+
             <div class="st-chatu8-lite-tag-meta">
                 <span>
                     已添加 <b data-tag-count="${escapeHtml(listId)}">${items.length}</b> ${noun}（点击格子右侧 <b>×</b> 即可移除）
+                    <span class="st-chatu8-lite-tag-filter-info" data-tag-filter-info="${escapeHtml(listId)}" style="display:none;"></span>
                     <span class="st-chatu8-lite-tag-dirty-tip" data-tag-dirty="${escapeHtml(listId)}" style="display:none;">· 已修改，记得点右上角保存</span>
                 </span>
                 <button type="button" class="st-chatu8-lite-tag-clear-btn" data-tag-clear="${escapeHtml(listId)}" style="${items.length > 0 ? '' : 'display:none;'}">清空全部</button>
             </div>
 
             <div class="st-chatu8-lite-tag-grid" data-tag-grid="${escapeHtml(listId)}">
-                ${renderTagBoxGridItemsHtml(items, itemKind)}
+                ${gridRender.html}
             </div>
         </div>
     `;
@@ -670,6 +758,14 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
     const itemKind = editorEl.dataset.tagKind || 'char';
     const textarea = editorEl.querySelector(`textarea[data-char-bind="${listId}"]`);
     if (!textarea) return;
+
+    const searchInput = editorEl.querySelector(`[data-tag-search="${listId}"]`);
+    const searchClearBtn = editorEl.querySelector(`[data-tag-search-clear="${listId}"]`);
+    const filterQuery = searchInput ? searchInput.value || '' : '';
+    const hasFilter = Boolean(filterQuery.trim());
+    if (searchClearBtn) {
+        searchClearBtn.style.display = hasFilter ? 'inline-flex' : 'none';
+    }
 
     const items = parseEnableListItems(textarea.value);
     const activeSet = new Set(items);
@@ -683,9 +779,17 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
         }
     }
 
+    const gridRender = renderTagBoxGridItemsHtml(items, itemKind, filterQuery);
     const gridEl = editorEl.querySelector(`[data-tag-grid="${listId}"]`);
     if (gridEl) {
-        gridEl.innerHTML = renderTagBoxGridItemsHtml(items, itemKind);
+        gridEl.innerHTML = gridRender.html;
+    }
+
+    const quickWrapEl = editorEl.querySelector(`[data-tag-quick-wrap="${listId}"]`);
+    if (quickWrapEl) {
+        const quickHtml = renderTagQuickCandidateMatchesHtml(candidates, activeSet, itemKind, filterQuery);
+        quickWrapEl.innerHTML = quickHtml;
+        quickWrapEl.style.display = quickHtml ? 'flex' : 'none';
     }
 
     const countEl = editorEl.querySelector(`[data-tag-count="${listId}"]`);
@@ -693,15 +797,26 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
         countEl.textContent = String(items.length);
     }
 
+    const filterInfoEl = editorEl.querySelector(`[data-tag-filter-info="${listId}"]`);
+    if (filterInfoEl) {
+        if (hasFilter) {
+            filterInfoEl.textContent = `· 搜索命中 ${gridRender.matchedCount} 项`;
+            filterInfoEl.style.display = 'inline';
+        } else {
+            filterInfoEl.textContent = '';
+            filterInfoEl.style.display = 'none';
+        }
+    }
+
     const clearBtn = editorEl.querySelector(`[data-tag-clear="${listId}"]`);
     if (clearBtn) {
-        clearBtn.style.display = items.length > 0 ? '' : 'none';
+        clearBtn.style.display = items.length > 0 && !hasFilter ? '' : 'none';
     }
 
     const pickerEl = editorEl.querySelector(`[data-tag-picker="${listId}"]`);
     if (pickerEl) {
         const ph = pickerEl.dataset.placeholder || '➕ 从预设库点选直接添加...';
-        pickerEl.innerHTML = renderTagPickerOptionsHtml(candidates, activeSet, ph);
+        pickerEl.innerHTML = renderTagPickerOptionsHtml(candidates, activeSet, ph, filterQuery);
         pickerEl.value = '';
     }
 
@@ -1682,7 +1797,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.3',
+    pluginVersion = '1.4.5',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2539,7 +2654,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.3',
+    pluginVersion = '1.4.5',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2611,7 +2726,10 @@ export function openChatu8LiteHub({
     modal.innerHTML = `
         <div class="st-chatu8-para-modal-header st-chatu8-lite-header">
             <div class="st-chatu8-para-modal-title">
-                <span>🎨 智绘姬·NAI 极简前端</span>
+                <span class="st-chatu8-lite-title-main">
+                    <span>🎨 智绘姬·NAI 极简前端</span>
+                    <span class="st-chatu8-para-ver-pill">v${escapeHtml(pluginVersion)}</span>
+                </span>
                 <span class="st-chatu8-para-modal-subtitle">仅保留 NovelAI 绘图 · 角色 · LLM · 正则核心设置</span>
             </div>
             <div class="st-chatu8-para-modal-header-actions">
@@ -3546,9 +3664,17 @@ export function openChatu8LiteHub({
             snap.apiKey = String(chatu8Mem.novelaiApi);
         }
 
-        const modelValStr = String(snap.model.value || '');
+        const rawModelVal = String(snap.model.value || chatu8Mem.novelaimode || '').trim();
+        if (!snap.model.value && rawModelVal && Array.isArray(snap.model.options)) {
+            snap.model.value = rawModelVal;
+            snap.model.options = snap.model.options.map((opt) => ({
+                ...opt,
+                selected: opt.value === rawModelVal,
+            }));
+        }
+        const modelValStr = rawModelVal;
         const isV5 = modelValStr.includes('5');
-        const isV5Full = modelValStr === 'nai-diffusion-5-full';
+        const isV5Full = modelValStr.startsWith('nai-diffusion-5-full');
         const isV3 = modelValStr.includes('3');
         const v5Effort = isV5Full && String(snap.v5Effort || chatu8Mem.novelai_v5_effort || 'high') === 'medium'
             ? 'medium'
@@ -3951,6 +4077,19 @@ export function openChatu8LiteHub({
                     }
                 }
 
+                const backendModelSel = document.getElementById('novelaimode');
+                const liteModelSel = bodyEl.querySelector('[data-nai-bind="novelaimode"]');
+                if (
+                    backendModelSel &&
+                    liteModelSel &&
+                    document.activeElement !== liteModelSel &&
+                    backendModelSel.value &&
+                    backendModelSel.value !== liteModelSel.value
+                ) {
+                    renderNaiTab();
+                    return;
+                }
+
                 const backendEffortEl = document.getElementById('novelai_v5_effort');
                 const liteActiveEffortBtn = bodyEl.querySelector('.st-chatu8-lite-effort-btn.active');
                 if (
@@ -4295,6 +4434,9 @@ export function openChatu8LiteHub({
             ${currentCharSubTab === 'char' ? `
                 <div class="st-chatu8-lite-card">
                     <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                        ${(snap.charPreset?.options?.length || 0) > 6 ? `
+                            <input type="text" class="st-chatu8-lite-input" data-preset-filter-for="character_preset_id" placeholder="🔍 搜索角色预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
+                        ` : ''}
                         <select class="st-chatu8-lite-select" data-char-bind="character_preset_id" data-rerender-on-change="1" style="flex:1 1 180px;">
                             ${renderOptionsHtml(snap.charPreset, '暂无角色预设')}
                         </select>
@@ -4466,6 +4608,9 @@ export function openChatu8LiteHub({
             ${currentCharSubTab === 'outfit' ? `
                 <div class="st-chatu8-lite-card">
                     <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                        ${(snap.outfitPreset?.options?.length || 0) > 6 ? `
+                            <input type="text" class="st-chatu8-lite-input" data-preset-filter-for="outfit_preset_id" placeholder="🔍 搜索服装预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
+                        ` : ''}
                         <select class="st-chatu8-lite-select" data-char-bind="outfit_preset_id" data-rerender-on-change="1" style="flex:1 1 180px;">
                             ${renderOptionsHtml(snap.outfitPreset, '暂无服装预设')}
                         </select>
@@ -5193,7 +5338,53 @@ export function openChatu8LiteHub({
                 }
             });
 
-            // 3. 点击格子右侧 × 立即删除对应项（事件委托）
+            // 2.5 实时搜索过滤已启用格子 + 筛选候选库快速添加
+            const searchInput = editorEl.querySelector(`[data-tag-search="${listId}"]`);
+            const searchClearBtn = editorEl.querySelector(`[data-tag-search-clear="${listId}"]`);
+            searchInput?.addEventListener('input', () => {
+                refreshTagBoxEditorDom(editorEl);
+            });
+            searchInput?.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && searchInput.value) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    searchInput.value = '';
+                    refreshTagBoxEditorDom(editorEl);
+                }
+            });
+            searchClearBtn?.addEventListener('click', () => {
+                if (!searchInput) return;
+                searchInput.value = '';
+                refreshTagBoxEditorDom(editorEl);
+                searchInput.focus();
+            });
+
+            const quickWrapEl = editorEl.querySelector(`[data-tag-quick-wrap="${listId}"]`);
+            quickWrapEl?.addEventListener('click', async (e) => {
+                const singleBtn = e.target.closest('[data-tag-quick-add]');
+                if (singleBtn) {
+                    const picked = singleBtn.dataset.tagQuickAdd || '';
+                    if (picked) await appendNames(picked);
+                    return;
+                }
+                const allBtn = e.target.closest('[data-tag-quick-add-all]');
+                if (allBtn) {
+                    let candidates = [];
+                    try {
+                        candidates = JSON.parse(editorEl.dataset.candidates || '[]');
+                    } catch {
+                        candidates = [];
+                    }
+                    const q = searchInput ? searchInput.value || '' : '';
+                    const activeSet = new Set(parseEnableListItems(textarea.value));
+                    const matched = candidates.filter((name) => !activeSet.has(name) && matchesTagSearchQuery(name, q));
+                    if (matched.length) {
+                        await appendNames(matched.join('\n'));
+                    }
+                }
+            });
+
+            // 3. 点击格子右侧 × 立即删除对应项（事件委托，带筛选时仍按真实索引精准删除）
             const gridEl = editorEl.querySelector(`[data-tag-grid="${listId}"]`);
             gridEl?.addEventListener('click', async (e) => {
                 const delBtn = e.target.closest('[data-tag-del-idx]');
@@ -5205,12 +5396,70 @@ export function openChatu8LiteHub({
                 await commitItems(current);
             });
 
-            // 4. 清空全部
+            // 4. 清空全部（多条目防误触确认）
             const clearBtn = editorEl.querySelector(`[data-tag-clear="${listId}"]`);
             clearBtn?.addEventListener('click', async () => {
                 const current = parseEnableListItems(textarea.value);
                 if (!current.length) return;
+                if (current.length >= 3 && !window.confirm(`确定要清空当前列表中的全部 ${current.length} 个已启用条目吗？`)) {
+                    return;
+                }
                 await commitItems([]);
+            });
+        });
+
+        // 角色/服装主预设下拉实时搜索筛选（回车可直接跳到首个匹配项）
+        bodyEl.querySelectorAll('[data-preset-filter-for]').forEach((filterEl) => {
+            const targetBind = filterEl.dataset.presetFilterFor;
+            const selEl = bodyEl.querySelector(`select[data-char-bind="${targetBind}"]`);
+            if (!selEl) return;
+            const allOpts = [...selEl.options].map((o) => ({
+                value: o.value,
+                label: (o.textContent || o.value || '').trim(),
+            }));
+
+            const applySelectFilter = () => {
+                const q = (filterEl.value || '').trim();
+                const currentVal = selEl.value;
+                if (!q) {
+                    selEl.innerHTML = allOpts
+                        .map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === currentVal ? 'selected' : ''}>${escapeHtml(o.label)}</option>`)
+                        .join('');
+                    return allOpts;
+                }
+                const matched = allOpts.filter((o) => o.value && matchesTagSearchQuery(o.label || o.value, q));
+                const currentObj = allOpts.find((o) => o.value === currentVal);
+                const htmlParts = [];
+                if (currentObj && !matched.some((m) => m.value === currentVal)) {
+                    htmlParts.push(
+                        `<option value="${escapeHtml(currentObj.value)}" selected>${escapeHtml(currentObj.label)}（当前·下拉选匹配 ${matched.length} 项）</option>`,
+                    );
+                }
+                if (!matched.length) {
+                    htmlParts.push('<option value="" disabled>（无匹配预设）</option>');
+                } else {
+                    for (const o of matched) {
+                        htmlParts.push(
+                            `<option value="${escapeHtml(o.value)}" ${o.value === currentVal ? 'selected' : ''}>${escapeHtml(o.label)}</option>`,
+                        );
+                    }
+                }
+                selEl.innerHTML = htmlParts.join('');
+                return matched;
+            };
+
+            filterEl.addEventListener('input', () => {
+                applySelectFilter();
+            });
+            filterEl.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const matched = applySelectFilter();
+                    if (matched.length > 0 && matched[0].value && selEl.value !== matched[0].value) {
+                        selEl.value = matched[0].value;
+                        selEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                }
             });
         });
 
@@ -5725,7 +5974,15 @@ export function openChatu8LiteHub({
         });
     }
 
-    async function renderImageCacheTab({ reloadFromDb = !cacheViewState.loadedOnce } = {}) {
+    async function renderImageCacheTab({
+        reloadFromDb = !cacheViewState.loadedOnce,
+        preserveScroll = false,
+    } = {}) {
+        const savedScrollTop = bodyEl.scrollTop;
+        const wasPinnedBottom =
+            preserveScroll &&
+            bodyEl.scrollHeight > bodyEl.clientHeight &&
+            bodyEl.scrollHeight - bodyEl.clientHeight - savedScrollTop <= 6;
         revokeCacheThumbUrls();
 
         if (reloadFromDb) {
@@ -5826,11 +6083,9 @@ export function openChatu8LiteHub({
                         <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="invert-filtered">
                             🔄 跨页反选
                         </button>
-                        ${selCount > 0 ? `
-                            <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="clear-selection">
-                                ✖ 清空已选
-                            </button>
-                        ` : ''}
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="clear-selection" style="${selCount > 0 ? '' : 'display:none;'}">
+                            ✖ 清空已选
+                        </button>
                     </div>
 
                     <label class="st-chatu8-para-option" title="开启后点击图片卡片直接勾选/取消，点卡片右上角放大镜查看原图">
@@ -5910,6 +6165,12 @@ export function openChatu8LiteHub({
             </div>
         `;
 
+        if (preserveScroll) {
+            bodyEl.scrollTop = wasPinnedBottom
+                ? Math.max(0, bodyEl.scrollHeight - bodyEl.clientHeight)
+                : savedScrollTop;
+        }
+
         // 异步加载当页缩略图（不影响已选跨页集合，且翻页时自动释放上一页 ObjectURL）
         let cancelled = false;
         (async () => {
@@ -5949,6 +6210,10 @@ export function openChatu8LiteHub({
                 delBtn.disabled = count === 0;
                 const sp = delBtn.querySelector('span');
                 if (sp) sp.textContent = `批量删除选中 (${count})`;
+            }
+            const clearSelBtn = bodyEl.querySelector('[data-cache-action="clear-selection"]');
+            if (clearSelBtn) {
+                clearSelBtn.style.display = count > 0 ? '' : 'none';
             }
             bodyEl.querySelectorAll('.st-chatu8-lite-cache-item').forEach((card) => {
                 const u = card.dataset.cacheUuid;
@@ -6185,7 +6450,7 @@ export function openChatu8LiteHub({
             cacheViewState.tapToSelect = e.target.checked;
         });
 
-        // 分页切换（保留跨页已勾选状态！）
+        // 分页切换（保留跨页已勾选状态，并锁定当前滚动条位置不漂移！）
         bodyEl.querySelectorAll('[data-cache-page]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 cancelled = true;
@@ -6194,7 +6459,7 @@ export function openChatu8LiteHub({
                 else if (act === 'prev') cacheViewState.page = Math.max(1, cacheViewState.page - 1);
                 else if (act === 'next') cacheViewState.page = Math.min(totalPages, cacheViewState.page + 1);
                 else if (act === 'last') cacheViewState.page = totalPages;
-                renderImageCacheTab({ reloadFromDb: false });
+                renderImageCacheTab({ reloadFromDb: false, preserveScroll: true });
             });
         });
 
@@ -6264,8 +6529,7 @@ export function openChatu8LiteHub({
 
                 if (act === 'select-all-filtered') {
                     for (const it of filtered) cacheViewState.selectedUuids.add(it.uuid);
-                    cancelled = true;
-                    await renderImageCacheTab({ reloadFromDb: false });
+                    updateSelectionBarFast();
                     toastr.info(`已跨页全选全部 ${filtered.length} 张匹配图片`, '跨页全选');
                     return;
                 }
@@ -6278,8 +6542,7 @@ export function openChatu8LiteHub({
                             added++;
                         }
                     }
-                    cancelled = true;
-                    await renderImageCacheTab({ reloadFromDb: false });
+                    updateSelectionBarFast();
                     toastr.info(`已跨页选中 ${added} 张重绘历史旧稿（所有楼层当前展示图均已安全保留）`, '智能选旧稿');
                     return;
                 }
@@ -6295,15 +6558,13 @@ export function openChatu8LiteHub({
                         if (cacheViewState.selectedUuids.has(it.uuid)) cacheViewState.selectedUuids.delete(it.uuid);
                         else cacheViewState.selectedUuids.add(it.uuid);
                     }
-                    cancelled = true;
-                    await renderImageCacheTab({ reloadFromDb: false });
+                    updateSelectionBarFast();
                     return;
                 }
 
                 if (act === 'clear-selection') {
                     cacheViewState.selectedUuids.clear();
-                    cancelled = true;
-                    await renderImageCacheTab({ reloadFromDb: false });
+                    updateSelectionBarFast();
                     return;
                 }
 
