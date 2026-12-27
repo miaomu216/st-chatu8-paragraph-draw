@@ -1797,7 +1797,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.6',
+    pluginVersion = '1.4.7',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2654,7 +2654,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.6',
+    pluginVersion = '1.4.7',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -5825,6 +5825,10 @@ export function openChatu8LiteHub({
             <div class="st-chatu8-lite-card">
                 <div class="st-chatu8-lite-card-title">🖍️ 段落选段生图快捷开关</div>
                 <div class="st-chatu8-para-options-grid" style="margin-top:8px;padding:8px 10px;">
+                    <label class="st-chatu8-para-option" style="grid-column: 1 / -1;">
+                        <input type="checkbox" data-para-opt="inlineReadSelectMode" ${paraSettings.inlineReadSelectMode !== false ? 'checked' : ''} />
+                        <span>默认使用「原楼层内联边看边滑」模式（关闭则使用经典选段弹窗，两种模式也可随时一键互切）</span>
+                    </label>
                     <label class="st-chatu8-para-option">
                         <input type="checkbox" data-para-opt="selectionBarEnabled" ${paraSettings.selectionBarEnabled ? 'checked' : ''} />
                         <span>划词/长按弹出「段落生图」浮窗</span>
