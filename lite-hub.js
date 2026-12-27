@@ -340,8 +340,13 @@ function withChatu8BackendTab(tabName, taskFn) {
         }
 
         try {
-            if (!contentEl.querySelector(sentinel)) {
-                const navBtn = root.querySelector(`.st-chatu8-nav [data-tab="${tabName}"]`);
+            const navBtn = root.querySelector(`.st-chatu8-nav [data-tab="${tabName}"]`);
+            const targetPane = document.getElementById(`st-chatu8-tab-${tabName}`);
+            const isTabActive = navBtn
+                ? navBtn.classList.contains('active')
+                : Boolean(targetPane && targetPane.classList.contains('active'));
+
+            if (!contentEl.querySelector(sentinel) || !isTabActive) {
                 if (navBtn) {
                     navBtn.click();
                 }
@@ -351,7 +356,7 @@ function withChatu8BackendTab(tabName, taskFn) {
                     if (contentEl.querySelector(sentinel)) break;
                     await delay(22);
                 }
-                await delay(35);
+                await delay(45);
             }
 
             if (!contentEl.querySelector(sentinel)) {
@@ -708,7 +713,7 @@ function formatByteSize(bytes) {
 /**
  * 将高分辨率原图 DataURL 在浏览器端离线缩放压缩为轻量高清 WebP/JPEG 缩略预览图（默认最长边 540px，体积缩小约 92%~96%）
  */
-export async function compressImageDataUrlForShare(dataUrl, { maxSide = 540, quality = 0.72 } = {}) {
+export async function compressImageDataUrlForShare(dataUrl, { maxSide = 600, quality = 0.78 } = {}) {
     if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
         return dataUrl;
     }
@@ -717,34 +722,71 @@ export async function compressImageDataUrlForShare(dataUrl, { maxSide = 540, qua
     }
     return await new Promise((resolve) => {
         const img = new Image();
-        img.onload = () => {
+        let settled = false;
+        const finish = (res) => {
+            if (settled) return;
+            settled = true;
+            resolve(res);
+        };
+        const timer = setTimeout(() => finish(dataUrl), 8000);
+
+        img.onload = async () => {
+            let canvas = null;
+            let jpgCanvas = null;
             try {
+                if (typeof img.decode === 'function') {
+                    try {
+                        await img.decode();
+                    } catch {
+                        // ignore decode warning if already loaded
+                    }
+                }
                 const origW = img.naturalWidth || img.width || 0;
                 const origH = img.naturalHeight || img.height || 0;
                 if (!origW || !origH) {
-                    resolve(dataUrl);
+                    clearTimeout(timer);
+                    finish(dataUrl);
                     return;
                 }
                 const scale = Math.min(1, maxSide / Math.max(origW, origH));
                 const targetW = Math.max(1, Math.round(origW * scale));
                 const targetH = Math.max(1, Math.round(origH * scale));
 
-                const canvas = document.createElement('canvas');
+                canvas = document.createElement('canvas');
                 canvas.width = targetW;
                 canvas.height = targetH;
                 const ctx = canvas.getContext('2d');
                 if (!ctx) {
-                    resolve(dataUrl);
+                    clearTimeout(timer);
+                    finish(dataUrl);
                     return;
                 }
                 ctx.imageSmoothingEnabled = true;
                 ctx.imageSmoothingQuality = 'high';
                 ctx.drawImage(img, 0, 0, targetW, targetH);
 
-                // 优先输出 WebP（保留立绘透明底且同画质体积最小），不支持时铺白底回退 JPEG
-                let compressed = canvas.toDataURL('image/webp', quality);
-                if (!compressed || !compressed.startsWith('data:image/webp')) {
-                    const jpgCanvas = document.createElement('canvas');
+                // 检测是否存在真实透明通道像素；普通不透明立绘统一用兼容性 100% 的 JPEG，透明立绘优先用 WebP
+                let hasTransparency = false;
+                if (dataUrl.startsWith('data:image/png') || dataUrl.startsWith('data:image/webp')) {
+                    try {
+                        const sampleData = ctx.getImageData(0, 0, Math.min(targetW, 32), Math.min(targetH, 32)).data;
+                        for (let i = 3; i < sampleData.length; i += 16) {
+                            if (sampleData[i] < 250) {
+                                hasTransparency = true;
+                                break;
+                            }
+                        }
+                    } catch {
+                        hasTransparency = false;
+                    }
+                }
+
+                let compressed = '';
+                if (hasTransparency) {
+                    compressed = canvas.toDataURL('image/webp', quality);
+                }
+                if (!compressed || !compressed.startsWith('data:image/webp') || compressed.length < 160) {
+                    jpgCanvas = document.createElement('canvas');
                     jpgCanvas.width = targetW;
                     jpgCanvas.height = targetH;
                     const jCtx = jpgCanvas.getContext('2d');
@@ -755,12 +797,35 @@ export async function compressImageDataUrlForShare(dataUrl, { maxSide = 540, qua
                         compressed = jpgCanvas.toDataURL('image/jpeg', quality);
                     }
                 }
-                resolve(compressed && compressed.length < dataUrl.length ? compressed : dataUrl);
+
+                const commaIdx = compressed ? compressed.indexOf(',') : -1;
+                const isValidCompressed =
+                    compressed &&
+                    compressed.startsWith('data:image/') &&
+                    commaIdx > 0 &&
+                    compressed.length - commaIdx - 1 >= 64;
+
+                clearTimeout(timer);
+                finish(isValidCompressed && compressed.length < dataUrl.length ? compressed : dataUrl);
             } catch {
-                resolve(dataUrl);
+                clearTimeout(timer);
+                finish(dataUrl);
+            } finally {
+                // 立即释放浏览器 Canvas 显存缓冲，避免连续压缩几十个角色立绘时显存耗尽导致后续出空图
+                if (canvas) {
+                    canvas.width = 0;
+                    canvas.height = 0;
+                }
+                if (jpgCanvas) {
+                    jpgCanvas.width = 0;
+                    jpgCanvas.height = 0;
+                }
             }
         };
-        img.onerror = () => resolve(dataUrl);
+        img.onerror = () => {
+            clearTimeout(timer);
+            finish(dataUrl);
+        };
         img.src = dataUrl;
     });
 }
@@ -911,11 +976,164 @@ const CHATU8_IMG_STORE_NAME = 'config_images';
 const CFG_IMG_ID_RE = /^cfgimg_[A-Za-z0-9_-]+$/;
 
 /**
- * 收集脱敏后配置中引用的全部角色预览图、服装预览图与画师串预设预览图 ID
+ * 双向对齐角色与服装预设的 photoMedia <-> photoImageIds 字段及当前激活项
+ * 解决智绘姬新版仅写 photoMedia 而「🖼️ 可视化」弹窗只读 photoImageIds 导致看不到预览图的问题
  */
-export function collectReferencedConfigImageIds(sanitizedConfig) {
+export function normalizeChatu8PresetPhotoFields(chatu8Settings, { pruneToActiveOnly = false } = {}) {
+    if (!chatu8Settings || typeof chatu8Settings !== 'object') return;
+
+    const charPresets = chatu8Settings.characterPresets;
+    if (charPresets && typeof charPresets === 'object') {
+        for (const [presetName, preset] of Object.entries(charPresets)) {
+            if (!preset || typeof preset !== 'object') continue;
+            const mediaById = new Map();
+            const seen = new Set();
+            const orderedIds = [];
+
+            if (Array.isArray(preset.photoMedia)) {
+                for (const item of preset.photoMedia) {
+                    const id = typeof item === 'string' ? item.trim() : String(item?.id || '').trim();
+                    if (!id || id.startsWith('data:') || id.startsWith('cfgfile_')) continue;
+                    if (!seen.has(id)) {
+                        seen.add(id);
+                        orderedIds.push(id);
+                    }
+                    if (item && typeof item === 'object' && !mediaById.has(id)) {
+                        mediaById.set(id, { ...item, id, kind: 'image' });
+                    }
+                }
+            }
+            if (Array.isArray(preset.photoImageIds)) {
+                for (const rawId of preset.photoImageIds) {
+                    const id = String(rawId || '').trim();
+                    if (!id || id.startsWith('data:') || id.startsWith('cfgfile_')) continue;
+                    if (!seen.has(id)) {
+                        seen.add(id);
+                        orderedIds.push(id);
+                    }
+                }
+            }
+            if (typeof preset.photoImageId === 'string' && preset.photoImageId.trim()) {
+                const id = preset.photoImageId.trim();
+                if (!id.startsWith('data:') && !id.startsWith('cfgfile_') && !seen.has(id)) {
+                    seen.add(id);
+                    orderedIds.push(id);
+                }
+                delete preset.photoImageId;
+            }
+
+            if (orderedIds.length === 0) {
+                preset.photoMedia = [];
+                preset.photoImageIds = [];
+                preset.selectedPhotoId = null;
+                preset.selectedPhotoIndex = 0;
+                continue;
+            }
+
+            let activeIdx = 0;
+            if (preset.selectedPhotoId && orderedIds.includes(preset.selectedPhotoId)) {
+                activeIdx = orderedIds.indexOf(preset.selectedPhotoId);
+            } else if (Number.isInteger(preset.selectedPhotoIndex)) {
+                activeIdx = Math.max(0, Math.min(orderedIds.length - 1, preset.selectedPhotoIndex));
+            }
+            const activeId = orderedIds[activeIdx];
+
+            if (pruneToActiveOnly) {
+                const keptMedia = mediaById.get(activeId) || {
+                    id: activeId,
+                    kind: 'image',
+                    mimeType: 'image/jpeg',
+                    fileName: `${presetName || activeId}.jpg`,
+                    description: '',
+                };
+                preset.photoMedia = [keptMedia];
+                preset.photoImageIds = [activeId];
+                preset.selectedPhotoId = activeId;
+                preset.selectedPhotoIndex = 0;
+            } else {
+                preset.photoMedia = orderedIds.map(
+                    (id) =>
+                        mediaById.get(id) || {
+                            id,
+                            kind: 'image',
+                            mimeType: 'image/png',
+                            fileName: id,
+                            description: '',
+                        },
+                );
+                preset.photoImageIds = [...orderedIds];
+                preset.selectedPhotoId = activeId;
+                preset.selectedPhotoIndex = activeIdx;
+            }
+        }
+
+        const charNames = Object.keys(charPresets);
+        if (charNames.length > 0 && (!chatu8Settings.characterPresetId || !charPresets[chatu8Settings.characterPresetId])) {
+            const withPhoto = charNames.find((n) => Array.isArray(charPresets[n]?.photoImageIds) && charPresets[n].photoImageIds.length > 0);
+            chatu8Settings.characterPresetId = withPhoto || charNames[0];
+        }
+    }
+
+    const outfitPresets = chatu8Settings.outfitPresets;
+    if (outfitPresets && typeof outfitPresets === 'object') {
+        for (const preset of Object.values(outfitPresets)) {
+            if (!preset || typeof preset !== 'object') continue;
+            const seen = new Set();
+            const orderedIds = [];
+            if (Array.isArray(preset.photoImageIds)) {
+                for (const rawId of preset.photoImageIds) {
+                    const id = String(rawId || '').trim();
+                    if (id && !id.startsWith('data:') && !id.startsWith('cfgfile_') && !seen.has(id)) {
+                        seen.add(id);
+                        orderedIds.push(id);
+                    }
+                }
+            }
+            if (typeof preset.photoImageId === 'string' && preset.photoImageId.trim()) {
+                const id = preset.photoImageId.trim();
+                if (!id.startsWith('data:') && !id.startsWith('cfgfile_') && !seen.has(id)) {
+                    seen.add(id);
+                    orderedIds.push(id);
+                }
+                delete preset.photoImageId;
+            }
+            if (orderedIds.length === 0) {
+                preset.photoImageIds = [];
+                preset.selectedPhotoIndex = 0;
+                continue;
+            }
+            const activeIdx = Number.isInteger(preset.selectedPhotoIndex)
+                ? Math.max(0, Math.min(orderedIds.length - 1, preset.selectedPhotoIndex))
+                : 0;
+            const activeId = orderedIds[activeIdx];
+            if (pruneToActiveOnly) {
+                preset.photoImageIds = [activeId];
+                preset.selectedPhotoIndex = 0;
+            } else {
+                preset.photoImageIds = [...orderedIds];
+                preset.selectedPhotoIndex = activeIdx;
+            }
+        }
+
+        const outfitNames = Object.keys(outfitPresets);
+        if (outfitNames.length > 0 && (!chatu8Settings.outfitPresetId || !outfitPresets[chatu8Settings.outfitPresetId])) {
+            const withPhoto = outfitNames.find((n) => Array.isArray(outfitPresets[n]?.photoImageIds) && outfitPresets[n].photoImageIds.length > 0);
+            chatu8Settings.outfitPresetId = withPhoto || outfitNames[0];
+        }
+    }
+}
+
+/**
+ * 收集脱敏后配置中引用的角色预览图、服装预览图与画师串预设预览图 ID
+ * 默认 activeOnly = true：每个角色与每套服装只导出「当前选中的那 1 张封面预览图」，并同步裁剪导出副本中的多余历史图引用
+ */
+export function collectReferencedConfigImageIds(sanitizedConfig, { activeOnly = true, mutatePrune = false } = {}) {
     const ids = new Set();
     if (!sanitizedConfig || typeof sanitizedConfig !== 'object') return ids;
+
+    if (mutatePrune && activeOnly) {
+        normalizeChatu8PresetPhotoFields(sanitizedConfig, { pruneToActiveOnly: true });
+    }
 
     const addId = (candidate) => {
         if (typeof candidate !== 'string') return;
@@ -924,68 +1142,124 @@ export function collectReferencedConfigImageIds(sanitizedConfig) {
         ids.add(trimmed);
     };
 
-    // 1. 显式提取角色预设预览图 (photoMedia / photoImageIds / selectedPhotoId / avatarId)
+    // 1. 角色预设预览图（默认仅取当前选中的 1 张，不把同角色重绘历史全导出去）
     const charPresets = sanitizedConfig.characterPresets;
     if (charPresets && typeof charPresets === 'object') {
-        for (const preset of Object.values(charPresets)) {
+        for (const [charName, preset] of Object.entries(charPresets)) {
             if (!preset || typeof preset !== 'object') continue;
-            if (Array.isArray(preset.photoMedia)) {
-                for (const item of preset.photoMedia) {
-                    if (item && typeof item === 'object') addId(item.id);
+            if (activeOnly) {
+                const info = getPresetPhotoGalleryInfo('char', charName, sanitizedConfig);
+                if (info.imageIds.length > 0) {
+                    addId(info.imageIds[info.currentIndex]);
                 }
+                addId(preset.avatarId);
+            } else {
+                if (Array.isArray(preset.photoMedia)) {
+                    for (const item of preset.photoMedia) {
+                        if (item && typeof item === 'object') addId(item.id);
+                    }
+                }
+                if (Array.isArray(preset.photoImageIds)) {
+                    preset.photoImageIds.forEach(addId);
+                }
+                addId(preset.selectedPhotoId);
+                addId(preset.avatarId);
             }
-            if (Array.isArray(preset.photoImageIds)) {
-                preset.photoImageIds.forEach(addId);
-            }
-            addId(preset.selectedPhotoId);
-            addId(preset.avatarId);
         }
     }
 
-    // 2. 显式提取服装预设预览图 (photoImageIds / photoImageId)
+    // 2. 服装预设预览图（默认仅取当前选中的 1 张）
     const outfitPresets = sanitizedConfig.outfitPresets;
     if (outfitPresets && typeof outfitPresets === 'object') {
-        for (const preset of Object.values(outfitPresets)) {
+        for (const [outfitName, preset] of Object.entries(outfitPresets)) {
             if (!preset || typeof preset !== 'object') continue;
-            if (Array.isArray(preset.photoImageIds)) {
-                preset.photoImageIds.forEach(addId);
+            if (activeOnly) {
+                const info = getPresetPhotoGalleryInfo('outfit', outfitName, sanitizedConfig);
+                if (info.imageIds.length > 0) {
+                    addId(info.imageIds[info.currentIndex]);
+                }
+            } else {
+                if (Array.isArray(preset.photoImageIds)) {
+                    preset.photoImageIds.forEach(addId);
+                }
+                addId(preset.photoImageId);
             }
-            addId(preset.photoImageId);
         }
     }
 
-    // 3. 显式提取画师串预设预览图 (yushe[*].previewImageId)
+    // 3. 画师串预设预览图 (yushe[*].previewImageId)
     const yushePresets = sanitizedConfig.yushe;
     if (yushePresets && typeof yushePresets === 'object') {
         for (const preset of Object.values(yushePresets)) {
             if (preset && typeof preset === 'object') {
                 addId(preset.previewImageId);
+                if (!activeOnly && Array.isArray(preset.photoImageIds)) {
+                    preset.photoImageIds.forEach(addId);
+                }
             }
         }
     }
 
-    // 4. 递归兜底扫描所有其余 cfgimg_* 引用（如配置档案或其他图像槽位）
-    const scanTree = (node) => {
-        if (!node) return;
-        if (typeof node === 'string') {
-            const t = node.trim();
-            if (CFG_IMG_ID_RE.test(t)) ids.add(t);
-            return;
-        }
-        if (Array.isArray(node)) {
-            node.forEach(scanTree);
-            return;
-        }
-        if (typeof node === 'object') {
-            for (const [k, v] of Object.entries(node)) {
-                if (k === 'configImageStorage') continue;
-                scanTree(v);
-            }
-        }
-    };
-    scanTree(sanitizedConfig);
-
     return ids;
+}
+
+function sniffImageMimeFromBytes(bytes, fallbackMime = 'image/png') {
+    const cleanFallback =
+        typeof fallbackMime === 'string' && fallbackMime.trim().toLowerCase().startsWith('image/')
+            ? fallbackMime.trim().toLowerCase()
+            : 'image/png';
+    if (!bytes || bytes.length < 4) return null;
+    // PNG: 89 50 4E 47
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+        return 'image/png';
+    }
+    // JPEG: FF D8 FF
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    // GIF: 47 49 46 38
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+        return 'image/gif';
+    }
+    // WebP: RIFF....WEBP
+    if (
+        bytes.length >= 12 &&
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+    ) {
+        return 'image/webp';
+    }
+    // 排除伪装成 cfgimg_ 的纯 JSON 文本记录（例如 { 或 [ 开头）
+    if (bytes[0] === 0x7b || bytes[0] === 0x5b) {
+        return null;
+    }
+    return cleanFallback;
+}
+
+function isArrayBufferLike(val) {
+    if (!val || typeof val !== 'object') return false;
+    if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) return true;
+    const tag = Object.prototype.toString.call(val);
+    return tag === '[object ArrayBuffer]' || tag === '[object Uint8Array]';
+}
+
+function uint8ToBase64(bytes) {
+    if (typeof Buffer !== 'undefined') {
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+    }
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        const sub = bytes.subarray(i, i + chunkSize);
+        binary += String.fromCharCode.apply(null, sub);
+    }
+    return btoa(binary);
 }
 
 function openChatu8ImageDB() {
@@ -994,6 +1268,28 @@ function openChatu8ImageDB() {
             reject(new Error('IndexedDB 不可用'));
             return;
         }
+        const ensureStoreOnDb = (db) => {
+            if (db.objectStoreNames.contains(CHATU8_IMG_STORE_NAME)) {
+                resolve(db);
+                return;
+            }
+            const nextVer = Math.max(CHATU8_IMG_DB_VERSION, (db.version || 1) + 1);
+            try {
+                db.close();
+            } catch {
+                // ignore
+            }
+            const upReq = indexedDB.open(CHATU8_IMG_DB_NAME, nextVer);
+            upReq.onupgradeneeded = (ev) => {
+                const upDb = ev.target.result;
+                if (!upDb.objectStoreNames.contains(CHATU8_IMG_STORE_NAME)) {
+                    upDb.createObjectStore(CHATU8_IMG_STORE_NAME, { keyPath: 'id' });
+                }
+            };
+            upReq.onsuccess = (ev) => resolve(ev.target.result);
+            upReq.onerror = (ev) => reject(ev.target.error);
+        };
+
         const req = indexedDB.open(CHATU8_IMG_DB_NAME, CHATU8_IMG_DB_VERSION);
         req.onupgradeneeded = (ev) => {
             const db = ev.target.result;
@@ -1001,11 +1297,10 @@ function openChatu8ImageDB() {
                 db.createObjectStore(CHATU8_IMG_STORE_NAME, { keyPath: 'id' });
             }
         };
-        req.onsuccess = (ev) => resolve(ev.target.result);
+        req.onsuccess = (ev) => ensureStoreOnDb(ev.target.result);
         req.onerror = () => {
-            // 若未来智绘姬升级了更高版本的 IndexedDB，无版本号打开当前最高版本
             const fallbackReq = indexedDB.open(CHATU8_IMG_DB_NAME);
-            fallbackReq.onsuccess = (ev2) => resolve(ev2.target.result);
+            fallbackReq.onsuccess = (ev2) => ensureStoreOnDb(ev2.target.result);
             fallbackReq.onerror = (ev2) => reject(ev2.target.error);
         };
     });
@@ -1015,38 +1310,43 @@ async function rawBinaryToDataUrl(rawData, mimeType = 'image/png') {
     if (!rawData) return null;
     if (typeof rawData === 'string') {
         const trimmed = rawData.trim();
-        if (!trimmed) return null;
-        return trimmed.startsWith('data:') ? trimmed : `data:${mimeType};base64,${trimmed}`;
+        if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) return null;
+        if (trimmed.startsWith('data:')) {
+            if (trimmed.startsWith('data:image/')) return trimmed;
+            const commaIdx = trimmed.indexOf(',');
+            if (commaIdx === -1) return null;
+            const payload = dataUrlToImageRecordPayload(trimmed);
+            if (!payload) return null;
+            const realMime = sniffImageMimeFromBytes(new Uint8Array(payload.arrayBuffer), mimeType);
+            if (!realMime) return null;
+            return `data:${realMime};base64,${trimmed.slice(commaIdx + 1).replace(/\s+/g, '')}`;
+        }
+        const safeMime =
+            typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/png';
+        return `data:${safeMime};base64,${trimmed.replace(/\s+/g, '')}`;
     }
 
-    let blob = null;
+    let bytes = null;
+    let hintMime = mimeType;
+
     if (typeof Blob !== 'undefined' && rawData instanceof Blob) {
-        blob = rawData.type ? rawData : new Blob([rawData], { type: mimeType });
-    } else if (rawData instanceof ArrayBuffer || ArrayBuffer.isView(rawData)) {
-        const buf = rawData instanceof ArrayBuffer
-            ? rawData
-            : rawData.buffer.slice(rawData.byteOffset, rawData.byteOffset + rawData.byteLength);
-        if (typeof Blob !== 'undefined' && typeof FileReader !== 'undefined') {
-            blob = new Blob([buf], { type: mimeType });
-        } else if (typeof Buffer !== 'undefined') {
-            return `data:${mimeType};base64,${Buffer.from(buf).toString('base64')}`;
+        if (rawData.type && rawData.type.startsWith('image/')) {
+            hintMime = rawData.type;
+        }
+        const ab = await rawData.arrayBuffer();
+        bytes = new Uint8Array(ab);
+    } else if (isArrayBufferLike(rawData)) {
+        if (ArrayBuffer.isView(rawData)) {
+            bytes = new Uint8Array(rawData.buffer, rawData.byteOffset, rawData.byteLength);
+        } else {
+            bytes = new Uint8Array(rawData);
         }
     }
 
-    if (!blob) return null;
-    if (typeof FileReader !== 'undefined') {
-        return await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-        });
-    }
-    if (typeof Buffer !== 'undefined') {
-        const ab = await blob.arrayBuffer();
-        return `data:${blob.type || mimeType};base64,${Buffer.from(ab).toString('base64')}`;
-    }
-    return null;
+    if (!bytes || bytes.length === 0) return null;
+    const realMime = sniffImageMimeFromBytes(bytes, hintMime);
+    if (!realMime) return null;
+    return `data:${realMime};base64,${uint8ToBase64(bytes)}`;
 }
 
 export function dataUrlToImageRecordPayload(rawStr) {
@@ -1069,34 +1369,36 @@ export function dataUrlToImageRecordPayload(rawStr) {
     b64 = b64.replace(/\s+/g, '');
     if (!b64) return null;
 
-    let arrayBuffer = null;
+    let bytes = null;
     if (typeof atob === 'function') {
         const bin = atob(b64);
         const len = bin.length;
-        const bytes = new Uint8Array(len);
+        bytes = new Uint8Array(len);
         for (let i = 0; i < len; i++) {
             bytes[i] = bin.charCodeAt(i);
         }
-        arrayBuffer = bytes.buffer;
     } else if (typeof Buffer !== 'undefined') {
         const buf = Buffer.from(b64, 'base64');
-        arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
     }
 
-    if (!arrayBuffer || arrayBuffer.byteLength === 0) return null;
-    const ext = ((mimeType.split('/')[1] || 'png').split('+')[0]).replace(/[^a-z0-9]/gi, '') || 'png';
+    if (!bytes || bytes.byteLength === 0) return null;
+    const detectedMime = sniffImageMimeFromBytes(bytes, mimeType) || 'image/png';
+    const rawExt = ((detectedMime.split('/')[1] || 'png').split('+')[0]).replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
     return {
-        arrayBuffer,
-        mimeType,
+        arrayBuffer: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        base64Raw: b64,
+        mimeType: detectedMime,
         ext,
-        size: arrayBuffer.byteLength,
+        size: bytes.byteLength,
     };
 }
 
 /**
  * 从智绘姬服务端路径 (configImageStorage) 或 IndexedDB (chatu8_config_images) 批量导出预览图 Base64
  */
-export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
+export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings, { transformEach = null } = {}) {
     const out = {};
     const idList = [...imageIds];
     if (!idList.length) return out;
@@ -1107,6 +1409,7 @@ export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
     // 1. 优先尝试从酒馆服务端配置图片路径读取（若作者开启了“缓存图片到酒馆”）
     for (const id of idList) {
         const serverEntry = serverMap?.[id];
+        if (serverEntry?.type === 'text') continue;
         if (serverEntry?.path && typeof fetch === 'function') {
             try {
                 const res = await fetch(serverEntry.path);
@@ -1114,8 +1417,11 @@ export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
                     const blob = await res.blob();
                     const kind = serverEntry.kind || (id.startsWith('cfgfile_') ? 'audio' : 'image');
                     if (kind !== 'audio') {
-                        const dataUrl = await rawBinaryToDataUrl(blob, serverEntry.mimeType || blob.type || 'image/png');
+                        let dataUrl = await rawBinaryToDataUrl(blob, serverEntry.mimeType || blob.type || 'image/png');
                         if (dataUrl) {
+                            if (typeof transformEach === 'function') {
+                                dataUrl = await transformEach(dataUrl, id);
+                            }
                             out[id] = dataUrl;
                             continue;
                         }
@@ -1130,7 +1436,7 @@ export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
 
     if (!remainingForIdb.length) return out;
 
-    // 2. 从 IndexedDB chatu8_config_images -> config_images 批量读取
+    // 2. 从 IndexedDB chatu8_config_images -> config_images 逐张读取并即时转换（避免一次性驻留上百张原图撑爆内存）
     let db = null;
     try {
         db = await openChatu8ImageDB();
@@ -1153,20 +1459,22 @@ export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
                     entry.data &&
                     typeof entry.data === 'object' &&
                     !(typeof Blob !== 'undefined' && entry.data instanceof Blob) &&
-                    !(entry.data instanceof ArrayBuffer) &&
-                    !ArrayBuffer.isView(entry.data) &&
+                    !isArrayBufferLike(entry.data) &&
                     'data' in entry.data
                 ) {
                     target = entry.data;
                 }
 
                 const kind = target.kind || entry.kind || (id.startsWith('cfgfile_') ? 'audio' : 'image');
-                if (kind === 'audio') continue;
+                if (kind === 'audio' || target.type === 'text' || entry.type === 'text') continue;
 
                 const mimeType = target.mimeType || entry.mimeType || 'image/png';
                 const rawData = target.data !== undefined ? target.data : entry.data;
-                const dataUrl = await rawBinaryToDataUrl(rawData, mimeType);
+                let dataUrl = await rawBinaryToDataUrl(rawData, mimeType);
                 if (dataUrl) {
+                    if (typeof transformEach === 'function') {
+                        dataUrl = await transformEach(dataUrl, id);
+                    }
                     out[id] = dataUrl;
                 }
             } catch (err) {
@@ -1188,18 +1496,20 @@ export async function exportChatu8ConfigImages(imageIds, rawChatu8Settings) {
 
 /**
  * 将分享包内携带的预览图批量还原至群友本地 IndexedDB (chatu8_config_images -> config_images)
+ * 若群友开启了“缓存图片到酒馆” (jiuguanchucun === 'true')，同步上传至酒馆服务端确保手机/电脑跨设备都能看到预览图
  */
-export async function restoreChatu8ConfigImages(imagesMap, targetChatu8Settings) {
+export async function restoreChatu8ConfigImages(imagesMap, targetChatu8Settings, { getRequestHeaders = null } = {}) {
     if (!imagesMap || typeof imagesMap !== 'object') return 0;
     const entries = Object.entries(imagesMap).filter(([id, val]) => id && typeof val === 'string' && val.trim());
     if (!entries.length) return 0;
 
     const prepared = [];
+    const metaById = new Map();
     for (const [id, dataUrl] of entries) {
         try {
             const payload = dataUrlToImageRecordPayload(dataUrl);
             if (!payload) continue;
-            prepared.push({
+            const rec = {
                 id,
                 data: payload.arrayBuffer,
                 kind: 'image',
@@ -1207,7 +1517,9 @@ export async function restoreChatu8ConfigImages(imagesMap, targetChatu8Settings)
                 fileName: `${id}.${payload.ext}`,
                 size: payload.size,
                 date: Date.now(),
-            });
+            };
+            prepared.push({ rec, base64Raw: payload.base64Raw, ext: payload.ext });
+            metaById.set(id, rec);
         } catch (err) {
             console.warn(`[st-chatu8-lite] 解析导入预览图 ${id} 失败:`, err);
         }
@@ -1215,45 +1527,106 @@ export async function restoreChatu8ConfigImages(imagesMap, targetChatu8Settings)
 
     if (!prepared.length) return 0;
 
-    let db = null;
-    let writtenCount = 0;
-    try {
-        db = await openChatu8ImageDB();
-        await new Promise((resolve, reject) => {
-            const tx = db.transaction([CHATU8_IMG_STORE_NAME], 'readwrite');
-            const store = tx.objectStore(CHATU8_IMG_STORE_NAME);
-            for (const rec of prepared) {
-                store.put(rec);
-                writtenCount++;
+    // 1. 先无条件清除所有已导入图片 ID 残留的旧服务端路径（杜绝旧/失效路径拦截智绘姬读取新图）
+    if (targetChatu8Settings && typeof targetChatu8Settings === 'object') {
+        if (targetChatu8Settings.configImageStorage && typeof targetChatu8Settings.configImageStorage === 'object') {
+            for (const { rec } of prepared) {
+                delete targetChatu8Settings.configImageStorage[rec.id];
             }
-            tx.oncomplete = () => resolve();
-            tx.onerror = (ev) => reject(ev.target.error);
-            tx.onabort = (ev) => reject(ev.target.error || new Error('IndexedDB 写入事务中断'));
-        });
-
-        // 若目标配置中残留有失效的服务端路径记录，清理对应条目以确保智绘姬读取 IndexedDB 中的新图
-        const serverStorage = targetChatu8Settings?.configImageStorage;
-        if (serverStorage && typeof serverStorage === 'object') {
-            for (const rec of prepared) {
-                const existingServer = serverStorage[rec.id];
-                if (existingServer?.path && typeof fetch === 'function') {
-                    const ok = await fetch(existingServer.path, { method: 'HEAD' })
-                        .then((r) => r.ok)
-                        .catch(() => false);
-                    if (!ok) {
-                        delete serverStorage[rec.id];
+        }
+        // 同步更新 characterPresets 中 photoMedia 的 mimeType 与 size，并对齐 photoImageIds
+        if (targetChatu8Settings.characterPresets && typeof targetChatu8Settings.characterPresets === 'object') {
+            for (const preset of Object.values(targetChatu8Settings.characterPresets)) {
+                if (!preset || !Array.isArray(preset.photoMedia)) continue;
+                for (const m of preset.photoMedia) {
+                    const hit = m?.id ? metaById.get(m.id) : null;
+                    if (hit) {
+                        m.mimeType = hit.mimeType;
+                        m.size = hit.size;
+                        m.fileName = m.fileName || hit.fileName;
                     }
                 }
             }
         }
+        normalizeChatu8PresetPhotoFields(targetChatu8Settings, { pruneToActiveOnly: false });
+    }
+
+    // 2. 分批写入本地 IndexedDB (每批 15 张，防止一次性大事务阻塞或中止)
+    let db = null;
+    let writtenCount = 0;
+    try {
+        db = await openChatu8ImageDB();
+        const BATCH_SIZE = 15;
+        for (let offset = 0; offset < prepared.length; offset += BATCH_SIZE) {
+            const chunk = prepared.slice(offset, offset + BATCH_SIZE);
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction([CHATU8_IMG_STORE_NAME], 'readwrite');
+                const store = tx.objectStore(CHATU8_IMG_STORE_NAME);
+                for (const { rec } of chunk) {
+                    store.put(rec);
+                }
+                tx.oncomplete = () => {
+                    writtenCount += chunk.length;
+                    resolve();
+                };
+                tx.onerror = (ev) => reject(ev.target.error);
+                tx.onabort = (ev) => reject(ev.target.error || new Error('IndexedDB 写入事务中断'));
+            });
+        }
     } catch (err) {
         console.error('[st-chatu8-lite] 写入预览图到 IndexedDB 失败:', err);
-        writtenCount = 0;
     } finally {
         try {
             db?.close();
         } catch {
             // ignore
+        }
+    }
+
+    // 3. 若当前酒馆开启了「缓存图片到酒馆」(jiuguanchucun === 'true')，同步把新预览图上传到服务端注册表，支持跨手机/电脑直接显示
+    const useServerStorage = String(targetChatu8Settings?.jiuguanchucun) === 'true';
+    if (useServerStorage && typeof fetch === 'function') {
+        if (!targetChatu8Settings.configImageStorage || typeof targetChatu8Settings.configImageStorage !== 'object') {
+            targetChatu8Settings.configImageStorage = {};
+        }
+        const headers = {
+            ...(typeof getRequestHeaders === 'function' ? getRequestHeaders() : {}),
+            'Content-Type': 'application/json',
+        };
+        let serverUploaded = 0;
+        for (const { rec, base64Raw, ext } of prepared) {
+            try {
+                const resp = await fetch('/api/images/upload', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({
+                        image: base64Raw,
+                        format: ext,
+                        filename: rec.fileName,
+                        ch_name: 'chatu8_config',
+                    }),
+                });
+                if (resp.ok) {
+                    const resJson = await resp.json();
+                    if (resJson?.path) {
+                        targetChatu8Settings.configImageStorage[rec.id] = {
+                            path: resJson.path,
+                            date: rec.date,
+                            kind: 'image',
+                            mimeType: rec.mimeType,
+                            fileName: rec.fileName,
+                            size: rec.size,
+                            storageFormat: ext,
+                        };
+                        serverUploaded++;
+                    }
+                }
+            } catch (err) {
+                console.warn(`[st-chatu8-lite] 上传预览图 ${rec.id} 到酒馆服务端失败，将自动使用 IndexedDB 本地副本:`, err);
+            }
+        }
+        if (writtenCount === 0 && serverUploaded > 0) {
+            writtenCount = serverUploaded;
         }
     }
 
@@ -1290,7 +1663,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.2.9',
+    pluginVersion = '1.3.0',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -1313,23 +1686,27 @@ export async function exportDesensitizedBundle({
         includeModules,
     });
 
-    // 从智绘姬 IndexedDB (chatu8_config_images) 或酒馆服务端读取角色/服装/画师串预览图（默认压缩为轻量缩略预览图）
+    // 每个角色/服装仅导出当前选中的那 1 张预览图（不把未选中的重绘旧图一并导出），并双向对齐 photoMedia <-> photoImageIds
     let configImages = {};
     if (effectiveImgMode !== 'none') {
-        const referencedImageIds = collectReferencedConfigImageIds(sanitized);
+        const referencedImageIds = collectReferencedConfigImageIds(sanitized, {
+            activeOnly: true,
+            mutatePrune: true,
+        });
         if (referencedImageIds.size > 0) {
-            const rawImages = await exportChatu8ConfigImages(referencedImageIds, rawChatu8);
-            if (effectiveImgMode === 'compressed') {
-                for (const [imgId, dataUrl] of Object.entries(rawImages)) {
-                    configImages[imgId] = await compressImageDataUrlForShare(dataUrl, {
-                        maxSide: 540,
-                        quality: 0.72,
-                    });
-                }
-            } else {
-                configImages = rawImages;
-            }
+            configImages = await exportChatu8ConfigImages(referencedImageIds, rawChatu8, {
+                transformEach:
+                    effectiveImgMode === 'compressed'
+                        ? (dataUrl) =>
+                              compressImageDataUrlForShare(dataUrl, {
+                                  maxSide: 600,
+                                  quality: 0.78,
+                              })
+                        : null,
+            });
         }
+    } else {
+        normalizeChatu8PresetPhotoFields(sanitized, { pruneToActiveOnly: false });
     }
     const exportedImageCount = Object.keys(configImages).length;
 
@@ -2135,7 +2512,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.2.9',
+    pluginVersion = '1.3.0',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2517,7 +2894,7 @@ export function openChatu8LiteHub({
                 </div>
 
                 <div class="st-chatu8-lite-field" style="margin-bottom:6px;">
-                    <label>预览立绘导出体积策略（默认自动压缩为清晰缩略预览图，几十个角色也仅几 MB）</label>
+                    <label>预览立绘导出策略（每个角色/服装仅导出当前选中的那 1 张封面图，默认轻量缩略压缩）</label>
                     <select class="st-chatu8-lite-select" data-exp-opt="previewImageMode">
                         <option value="compressed" selected>🪶 轻量缩略预览图（默认推荐 · 体积缩小约 95%，够清晰看立绘样子）</option>
                         <option value="original">🖼️ 无损高清原图（保留原分辨率，角色多时分享包体积很大）</option>
@@ -2842,9 +3219,23 @@ export function openChatu8LiteHub({
         if (!previewBox) return;
 
         const isLiteBundle = parsed && parsed.format === SHARE_BUNDLE_MAGIC && parsed.chatu8Settings;
-        const incomingChatu8 = isLiteBundle ? parsed.chatu8Settings : parsed;
+        const isCharOnlyPack =
+            !isLiteBundle &&
+            parsed &&
+            typeof parsed === 'object' &&
+            !parsed.characterPresets &&
+            (parsed.characters || parsed.outfits);
+        const incomingChatu8 = isLiteBundle
+            ? parsed.chatu8Settings
+            : isCharOnlyPack
+                ? {
+                      ...(parsed.characters ? { characterPresets: parsed.characters } : {}),
+                      ...(parsed.outfits ? { outfitPresets: parsed.outfits } : {}),
+                  }
+                : parsed;
         const incomingImagesMap =
             (isLiteBundle && parsed.configImages && typeof parsed.configImages === 'object' ? parsed.configImages : null) ||
+            (parsed && parsed.configImages && typeof parsed.configImages === 'object' ? parsed.configImages : null) ||
             (parsed && parsed.images && typeof parsed.images === 'object' ? parsed.images : null) ||
             {};
         const incomingImageCount = Object.keys(incomingImagesMap).length;
@@ -2945,11 +3336,14 @@ export function openChatu8LiteHub({
             });
 
             mergeImportedChatu8Config(chatu8Target, cleanIncoming, { mergeMode });
+            normalizeChatu8PresetPhotoFields(chatu8Target, { pruneToActiveOnly: false });
             chatu8Target.mode = 'novelai';
 
             let restoredImgCount = 0;
             if (incomingImageCount > 0) {
-                restoredImgCount = await restoreChatu8ConfigImages(incomingImagesMap, chatu8Target);
+                restoredImgCount = await restoreChatu8ConfigImages(incomingImagesMap, chatu8Target, {
+                    getRequestHeaders,
+                });
             }
 
             if (isLiteBundle && parsed.paragraphDrawSettings && typeof parsed.paragraphDrawSettings === 'object') {
@@ -3513,6 +3907,8 @@ export function openChatu8LiteHub({
             const litePh = bodyEl.querySelector(`[data-role="${litePlaceholderRole}"]`);
             if (!liteImg || !litePh) return;
 
+            const presetName = bodyEl.querySelector(`[data-char-bind="${presetSelectBind}"]`)?.value || '';
+            const gallery = getPresetPhotoGalleryInfo(kind, presetName, getChatu8Settings());
             const state = readPhotoPreviewState(backendImgId);
             const prevSynced = liteImg.dataset.syncedSrc || '';
             if (state.hasImage) {
@@ -3522,7 +3918,8 @@ export function openChatu8LiteHub({
                 }
                 liteImg.style.display = 'block';
                 litePh.style.display = 'none';
-            } else {
+            } else if (gallery.imageIds.length === 0) {
+                // 仅当预设本身确实没有任何图片引用时才清空显示，绝不用后台未水合的空 img 抹掉已从数据库直读出来的预览图
                 if (prevSynced !== '') {
                     liteImg.removeAttribute('src');
                     liteImg.dataset.syncedSrc = '';
@@ -3531,8 +3928,6 @@ export function openChatu8LiteHub({
                 litePh.style.display = 'flex';
             }
 
-            const presetName = bodyEl.querySelector(`[data-char-bind="${presetSelectBind}"]`)?.value || '';
-            const gallery = getPresetPhotoGalleryInfo(kind, presetName, getChatu8Settings());
             const total = gallery.imageIds.length || (state.hasImage ? 1 : 0);
             const cur = total > 0 ? Math.min(total, gallery.currentIndex + 1) : 0;
 
@@ -3584,7 +3979,12 @@ export function openChatu8LiteHub({
                 const backendSel = document.getElementById('character_preset_id');
                 const liteSel = bodyEl.querySelector('[data-char-bind="character_preset_id"]');
                 if (backendSel && liteSel && document.activeElement !== liteSel) {
-                    if (backendSel.value !== liteSel.value || backendSel.options.length !== liteSel.options.length) {
+                    if (!backendSel.value && liteSel.value) {
+                        writeInput('character_preset_id', liteSel.value);
+                    } else if (
+                        (backendSel.value && backendSel.value !== liteSel.value) ||
+                        backendSel.options.length !== liteSel.options.length
+                    ) {
                         renderCharacterTab();
                         return;
                     }
@@ -3594,7 +3994,12 @@ export function openChatu8LiteHub({
                 const backendSel = document.getElementById('outfit_preset_id');
                 const liteSel = bodyEl.querySelector('[data-char-bind="outfit_preset_id"]');
                 if (backendSel && liteSel && document.activeElement !== liteSel) {
-                    if (backendSel.value !== liteSel.value || backendSel.options.length !== liteSel.options.length) {
+                    if (!backendSel.value && liteSel.value) {
+                        writeInput('outfit_preset_id', liteSel.value);
+                    } else if (
+                        (backendSel.value && backendSel.value !== liteSel.value) ||
+                        backendSel.options.length !== liteSel.options.length
+                    ) {
                         renderCharacterTab();
                         return;
                     }
@@ -3651,6 +4056,7 @@ export function openChatu8LiteHub({
             bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
+        normalizeChatu8PresetPhotoFields(getChatu8Settings(), { pruneToActiveOnly: false });
 
         const snap = await withChatu8BackendTab('character', () => ({
             // 1. 角色预览图 & 照片参考 + 全部正背面外貌字段
@@ -4651,6 +5057,19 @@ export function openChatu8LiteHub({
                 await commitItems([]);
             });
         });
+
+        // 直接从 IndexedDB / 服务端配置图库水合当前选中角色或服装预览图，不依赖后台隐藏弹窗异步加载时机
+        if (currentCharSubTab === 'char') {
+            const activeChar = getActivePresetNameForKind('char');
+            if (activeChar && !snap.charPhoto.hasImage) {
+                syncSinglePhotoToDom('char', activeChar).catch(() => {});
+            }
+        } else if (currentCharSubTab === 'outfit') {
+            const activeOutfit = getActivePresetNameForKind('outfit');
+            if (activeOutfit && !snap.outfitPhoto.hasImage) {
+                syncSinglePhotoToDom('outfit', activeOutfit).catch(() => {});
+            }
+        }
 
         startCharacterLiveSync();
     }

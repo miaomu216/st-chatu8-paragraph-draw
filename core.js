@@ -89,13 +89,6 @@ export function compileChatu8Regex(rawPattern, ensureGlobal = true) {
 
 /**
  * 按智绘姬「正则预设」规则过滤文本（保留 <image> 标记以便识别已有配图）
- * 兼容：
- *  1) regexEntries（正则预设编辑器里的启用条目）
- *  2) beforeAfterRegex（前后边界提取 `前边界|后边界`）
- *  3) textRegex（正文过滤正则，支持 `/regex/flags` 与 `前|后` 区间删除）
- * @param {string} rawText
- * @param {{regexEntries?: Array, beforeAfterRegex?: string, textRegex?: string}|null} regexProfile
- * @returns {string}
  */
 export function applyChatu8RegexProfile(rawText, regexProfile) {
     if (!rawText || typeof rawText !== 'string' || !regexProfile || typeof regexProfile !== 'object') {
@@ -180,21 +173,13 @@ export function applyChatu8RegexProfile(rawText, regexProfile) {
 
 /**
  * 从 chat[mesId].mes 解析自然段列表，并标记每个段落后是否已有 <image> 配图
- * @param {string} rawMes
- * @param {Array<{regex?: string}>} [extraImages]
- * @param {object|null} [regexProfile] 可选：智绘姬当前启用的正则预设对象
- * @returns {Array<{index: number, rawLine: string, displayText: string, hasExistingImage: boolean}>}
  */
 export function parseMessageParagraphs(rawMes, extraImages = [], regexProfile = null) {
     if (!rawMes || typeof rawMes !== 'string') return [];
 
-    // 0. 若提供了智绘姬正则预设，优先按智绘姬正则过滤（自动去除 <erii_draft> 等自定义思维链并仅保留正文）
     let cleaned = regexProfile ? applyChatu8RegexProfile(rawMes, regexProfile) : rawMes;
-
-    // 1. 兜底移除 <think>/<thinking> 思考块与 HTML 注释
     cleaned = stripThinkingBlocks(cleaned).replace(/<!--[\s\S]*?-->/g, '');
 
-    // 2. 用占位符标记原有 <image>...</image> 位置，便于记录「该段已有配图」
     const IMAGE_MARKER = '\n__CHATU8_PARA_EXISTING_IMAGE__\n';
     cleaned = cleaned.replace(/<image>[\s\S]*?<\/image>/gi, IMAGE_MARKER);
 
@@ -225,7 +210,6 @@ export function parseMessageParagraphs(rawMes, extraImages = [], regexProfile = 
         });
     }
 
-    // 3. 若使用 extra.images 模式，也根据 regex 标记已有配图
     if (Array.isArray(extraImages) && extraImages.length > 0 && paragraphs.length > 0) {
         for (const img of extraImages) {
             const target = String(img?.regex || '').trim();
@@ -296,8 +280,6 @@ export function findBestMatchingParagraph(paragraphs, snippet) {
 
 /**
  * 从选定文本中计算最适合 st-chatu8 fuzzyMatchLine 的锚点文本（regex）
- * - insertOriginalText=true 时优先映射回 chat[mesId].mes 中的真实原行，保证 100% 精准插入段落末尾
- * - insertOriginalText=false 时返回 DOM 文本的最后有效行片段
  */
 export function resolveAnchorLine({
     selectedText,
@@ -328,7 +310,6 @@ export function resolveAnchorLine({
         candidate = lastSelectedLine;
     }
 
-    // 单行化并截取末尾最多 60 个字符（足够唯一且稳定通过 fuzzyMatchLine 子串满分匹配）
     candidate = candidate.replace(/[\r\n]+/g, ' ').trim();
     if (candidate.length > 60) {
         candidate = candidate.slice(-60).trim();
@@ -366,7 +347,6 @@ export function buildParagraphDirective({
 
 /**
  * 从 chat[mesId].mes 中提取所有现有 <image>...</image> 的规范化 pureTag
- * 用于临时加入 chat[mesId].extra.lockedTags，防止 st-chatu8 删除已有未锁定配图
  */
 export function extractExistingPureTags(rawMes, startTag = 'image###', endTag = '###') {
     if (!rawMes || typeof rawMes !== 'string') return [];
@@ -402,10 +382,7 @@ export function hasImageBlockInResponse(reply) {
 }
 
 /**
- * 改写 LLM 响应：
- * 1) 当 singleImageOnly=true 时，仅保留第一个 <image>...</image> 块
- * 2) 当 lockAnchor=true 且提供了 anchorLine 时，强制将 regex 定位锚点改写为所选段落末尾
- * 同时兼容智绘姬「新版 XML 格式 (<regex>/<prompts>)」与「经典格式 (regex: ...)」
+ * 改写 LLM 响应：强制单图 + 强制精准锚点
  */
 export function rewriteLlmImageResponse(reply, { anchorLine = '', singleImageOnly = true, lockAnchor = true } = {}) {
     if (!reply || typeof reply !== 'string') return reply;
@@ -424,7 +401,6 @@ export function rewriteLlmImageResponse(reply, { anchorLine = '', singleImageOnl
             return `\n<regex>${cleanAnchor}</regex>\n${imageInner.trim()}\n`;
         }
 
-        // 经典格式：regex: xxx 或 regex：xxx
         if (/(^|\n)\s*regex\s*[:：][^\n]*/i.test(imageInner)) {
             return imageInner.replace(/(^|\n)(\s*)regex\s*[:：][^\n]*/i, `$1$2regex: ${cleanAnchor}`);
         }
@@ -443,7 +419,6 @@ export function rewriteLlmImageResponse(reply, { anchorLine = '', singleImageOnl
         });
     };
 
-    // 如果包含 <images>...</images>，仅改写最后一个 <images> 容器（与 st-chatu8 解析逻辑完全一致）
     const containerMatches = [...reply.matchAll(/<images\b[^>]*>([\s\S]*?)<\/images>/gi)];
     if (containerMatches.length > 0) {
         const last = containerMatches[containerMatches.length - 1];
