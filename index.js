@@ -25,15 +25,15 @@ import {
     resolveAnchorLine,
     rewriteLlmImageResponse,
     stripMarkupForCompare,
-} from './core.js?v=1.4.7';
+} from './core.js?v=1.4.8';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.7';
+} from './lite-hub.js?v=1.4.8';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.7';
+const PLUGIN_VERSION = '1.4.8';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -1370,147 +1370,277 @@ function closeInlineParagraphSelect() {
     }
 }
 
-function collectLeafReadingBlocks(rootEl) {
-    const results = [];
-    const IGNORE_SELECTOR =
-        'details, summary, style, script, button, svg, audio, video, iframe, table, .st-chatu8-image-container, .st-chatu8-collapse-wrapper, .image-tag-button, .st-chatu8-inline-banner, .st-chatu8-inline-reader-clone';
-    const BLOCK_TAGS = new Set(['P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE']);
-    const CONTAINER_TAGS = new Set(['DIV', 'BLOCKQUOTE', 'SECTION', 'ARTICLE']);
-    const CHILD_BLOCK_SELECTOR = 'p, div, blockquote, ul, ol, li, table, section, article, pre, h1, h2, h3, h4, h5, h6';
+function findBestRawLineInMes(rawMes, snippet) {
+    const cleanSnippet = stripMarkupForCompare(snippet);
+    if (!rawMes || !cleanSnippet) return cleanSnippet;
+    let bestLine = '';
+    let bestSim = 0;
+    for (const line of String(rawMes).split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const plain = stripMarkupForCompare(trimmed);
+        if (!plain) continue;
+        const sim = computeTextSimilarity(plain, cleanSnippet);
+        if (sim > bestSim) {
+            bestSim = sim;
+            bestLine = trimmed;
+        }
+    }
+    return bestSim >= 0.45 ? bestLine : cleanSnippet;
+}
+
+/**
+ * 零侵入扫描原楼层 .mes_text 内的可见正文段落与美化对话卡片：
+ * 绝不隐藏、绝不替换、绝不向 <p> 或美化卡片内部插入节点，100% 保留原楼层头像框、对话框、字体染色及已生成插图！
+ */
+function buildNonIntrusiveStoryUnits(mesTextEl, rawParagraphs, rawMes, hasActiveRegex) {
+    const IGNORE_SEL =
+        'details, summary, style, script, link, meta, template, noscript, button, svg, audio, video, iframe, .st-chatu8-inline-gutter, .st-chatu8-image-container, .st-chatu8-collapse-wrapper, .image-tag-button';
+    const ATOMIC_BLOCK_TAGS = new Set(['P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE']);
+    const CONTAINER_TAGS = new Set(['DIV', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'TABLE']);
+    const BLOCK_DESCENDANT_SEL = 'p, div, blockquote, ul, ol, li, table, section, article, pre, h1, h2, h3, h4, h5, h6';
+
+    const matchesAnyRawParagraph = (normText, minSim = 0.42) => {
+        if (!normText) return { idx: -1, sim: 0 };
+        let bestIdx = -1;
+        let bestSim = 0;
+        for (let i = 0; i < rawParagraphs.length; i++) {
+            const rp = rawParagraphs[i].displayText;
+            const sim = computeTextSimilarity(normText, rp);
+            if (sim > bestSim) {
+                bestSim = sim;
+                bestIdx = i;
+            } else if (
+                bestSim < 0.75 &&
+                ((rp.length >= 8 && normText.includes(rp.slice(0, Math.min(18, rp.length)))) ||
+                    (normText.length >= 8 && rp.includes(normText.slice(0, Math.min(18, normText.length)))))
+            ) {
+                bestSim = 0.75;
+                bestIdx = i;
+            }
+        }
+        return bestSim >= minSim ? { idx: bestIdx, sim: bestSim } : { idx: -1, sim: bestSim };
+    };
+
+    // 判断一个美化容器（如带头像的左右分栏对话卡）是否整体对应单个段落，避免拆散头像与台词
+    const isAtomicBeautifiedCard = (el) => {
+        const cs = window.getComputedStyle(el);
+        const disp = cs.display || '';
+        const norm = stripMarkupForCompare(el.innerText || el.textContent || '');
+        if (!norm) return false;
+
+        // 横向 Flex / Grid / Table（典型左头像+右姓名台词美化卡）且总字数非整章容器
+        if (
+            (disp === 'flex' || disp === 'inline-flex') &&
+            !String(cs.flexDirection || '').startsWith('column') &&
+            norm.length <= 460
+        ) {
+            return true;
+        }
+        if ((disp === 'grid' || disp === 'inline-grid' || el.tagName === 'TABLE') && norm.length <= 460) {
+            return true;
+        }
+
+        // 若容器内含小尺寸角色头像 img（非智绘姬生图容器）且整体命中单条原文段落
+        const hasAvatarImg = [...el.querySelectorAll('img')].some(
+            (img) => !img.closest('.st-chatu8-image-container, .st-chatu8-collapse-wrapper'),
+        );
+        if (hasAvatarImg && norm.length <= 420) {
+            const hit = matchesAnyRawParagraph(norm, 0.45);
+            if (hit.idx >= 0) return true;
+        }
+
+        // 检查子块是否分别对应 >= 2 条不同的原文段落；若整个容器只对应 1 条原文段落则视作整体卡片
+        if (rawParagraphs.length > 0 && norm.length <= 360) {
+            const wholeHit = matchesAnyRawParagraph(norm, 0.62);
+            if (wholeHit.idx >= 0 && norm.length <= (rawParagraphs[wholeHit.idx].displayText.length * 1.75 + 36)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 若单个块内用 <br> 分隔了多段文字，利用 DOM Range 无损切片定位每一段坐标，不改动任何原节点
+    const splitBrElementRanges = (el) => {
+        const brs = el.querySelectorAll('br');
+        if (!brs.length) return null;
+        const slices = [];
+        let curRange = document.createRange();
+        curRange.setStart(el, 0);
+        let hasStart = true;
+
+        const flushRangeUntil = (endNode, endOffset) => {
+            if (!hasStart) return;
+            try {
+                curRange.setEnd(endNode, endOffset);
+                const txt = stripMarkupForCompare(curRange.toString());
+                if (txt.length > 0) {
+                    const rRect = curRange.getBoundingClientRect();
+                    if (rRect && rRect.height > 0) {
+                        slices.push({ range: curRange.cloneRange(), normText: txt });
+                    }
+                }
+            } catch {
+                // ignore
+            }
+        };
+
+        for (const br of brs) {
+            if (br.parentElement !== el) continue;
+            const idx = [...el.childNodes].indexOf(br);
+            if (idx >= 0) {
+                flushRangeUntil(el, idx);
+                curRange = document.createRange();
+                curRange.setStart(el, idx + 1);
+                hasStart = true;
+            }
+        }
+        flushRangeUntil(el, el.childNodes.length);
+        return slices.length >= 2 ? slices : null;
+    };
+
+    const rawDomCandidates = [];
 
     const walk = (node) => {
         if (!node || !(node instanceof Element)) return;
-        if (node !== rootEl && node.matches(IGNORE_SELECTOR)) return;
+        if (node !== mesTextEl && node.matches(IGNORE_SEL)) return;
+
+        const cs = window.getComputedStyle(node);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        if (node !== mesTextEl && node.offsetHeight <= 0 && node.getClientRects().length === 0) return;
 
         const tag = node.tagName;
-        const isLeafBlock =
-            BLOCK_TAGS.has(tag) ||
-            (node !== rootEl && CONTAINER_TAGS.has(tag) && !node.querySelector(CHILD_BLOCK_SELECTOR));
+        const hasBlockChildren = Boolean(node.querySelector(BLOCK_DESCENDANT_SEL));
 
-        if (isLeafBlock) {
-            const rawInner = node.innerText || node.textContent || '';
-            const hasMultiLineBr = Boolean(node.querySelector('br')) && /\n/.test(rawInner.trim());
-            const normText = stripMarkupForCompare(rawInner);
-            if (normText) {
-                results.push({ el: node, normText, hasMultiLineBr });
+        if (node !== mesTextEl) {
+            if (ATOMIC_BLOCK_TAGS.has(tag) || (CONTAINER_TAGS.has(tag) && (!hasBlockChildren || isAtomicBeautifiedCard(node)))) {
+                const brSlices = !isAtomicBeautifiedCard(node) ? splitBrElementRanges(node) : null;
+                if (brSlices) {
+                    for (const sl of brSlices) {
+                        rawDomCandidates.push({ el: null, range: sl.range, normText: sl.normText });
+                    }
+                } else {
+                    const normText = stripMarkupForCompare(node.innerText || node.textContent || '');
+                    if (normText) {
+                        rawDomCandidates.push({ el: node, range: null, normText });
+                    }
+                }
+                return;
+            }
+        }
+
+        const childElements = [...node.children];
+        if (childElements.length === 0 && node === mesTextEl) {
+            const brSlices = splitBrElementRanges(mesTextEl);
+            if (brSlices) {
+                for (const sl of brSlices) {
+                    rawDomCandidates.push({ el: null, range: sl.range, normText: sl.normText });
+                }
+            } else {
+                const normText = stripMarkupForCompare(mesTextEl.innerText || mesTextEl.textContent || '');
+                if (normText) {
+                    rawDomCandidates.push({ el: mesTextEl, range: null, normText });
+                }
             }
             return;
         }
 
-        for (const child of node.children) {
-            walk(child);
-        }
-    };
-
-    walk(rootEl);
-    return results;
-}
-
-function mountInlineParagraphTargets(mesTextEl, paragraphs) {
-    const candidates = collectLeafReadingBlocks(mesTextEl);
-    const matchedEls = new Array(paragraphs.length).fill(null);
-    let cursor = 0;
-    let matchedCount = 0;
-
-    for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
-        const target = paragraphs[pIdx].displayText;
-        for (let k = cursor; k < candidates.length; k++) {
-            const cand = candidates[k];
-            if (cand.hasMultiLineBr && paragraphs.length > 1) continue;
-            if (cand.normText.length > Math.max(target.length * 1.48 + 32, 54)) continue;
-            const sim = computeTextSimilarity(cand.normText, target);
-            if (sim >= 0.72) {
-                matchedEls[pIdx] = cand.el;
-                cursor = k + 1;
-                matchedCount++;
-                break;
+        // 同时收集混合在子元素之间的裸文本节点段落
+        for (let i = 0; i < node.childNodes.length; i++) {
+            const cn = node.childNodes[i];
+            if (cn.nodeType === Node.ELEMENT_NODE) {
+                walk(cn);
+            } else if (cn.nodeType === Node.TEXT_NODE) {
+                const txt = stripMarkupForCompare(cn.textContent || '');
+                if (txt.length >= 2) {
+                    const r = document.createRange();
+                    r.selectNodeContents(cn);
+                    const rect = r.getBoundingClientRect();
+                    if (rect && rect.height > 0) {
+                        rawDomCandidates.push({ el: null, range: r, normText: txt });
+                    }
+                }
             }
         }
-    }
+    };
 
-    const bannerEl = document.createElement('div');
-    bannerEl.className = 'st-chatu8-inline-banner';
-    bannerEl.innerHTML = `
-        <div class="st-chatu8-inline-banner-text">
-            <i class="fa-solid fa-book-open-reader"></i>
-            <span><b>内联边看边滑</b>：正文照常上下滚屏阅读，沿<b>左侧序号轨</b>上下滑动即可连选段落（也可轻点段落）</span>
-        </div>
-        <div class="st-chatu8-inline-banner-btns">
-            <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="to-modal" title="切换到经典弹窗选段模式（保留当前已选段落）">🪟 换弹窗</button>
-            <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="exit" title="退出选段模式">✕ 退出</button>
-        </div>
-    `;
+    walk(mesTextEl);
 
-    // 100% 1对1 命中原楼层 <p> 节点：零破坏原地挂载左侧滑选轨（保留楼层内原有插图、字体与染色样式）
-    if (matchedCount === paragraphs.length) {
-        mesTextEl.classList.add('st-chatu8-inline-active');
-        mesTextEl.prepend(bannerEl);
-        const railNodes = [];
-        for (let idx = 0; idx < paragraphs.length; idx++) {
-            const el = matchedEls[idx];
-            el.classList.add('st-chatu8-inline-para-target');
-            el.dataset.inlineParaIdx = String(idx);
-            const rail = document.createElement('span');
-            rail.className = 'st-chatu8-inline-rail-hit';
-            rail.dataset.inlineRail = String(idx);
-            rail.title = '按住沿此轨道上下滑动可连续勾选/取消';
-            rail.innerHTML = `
-                <span class="st-chatu8-inline-rail-badge">${idx + 1}</span>
-                ${paragraphs[idx].hasExistingImage ? '<span class="st-chatu8-inline-img-dot" title="该段已有配图"></span>' : ''}
-            `;
-            el.prepend(rail);
-            railNodes.push(rail);
+    // 将可见 DOM 段落与经正则清洗后的 rawParagraphs 对齐（自动跳过被正则剔除的底部状态栏 HUD）
+    const units = [];
+    let rawCursor = 0;
+
+    for (const cand of rawDomCandidates) {
+        let matchedRaw = null;
+        if (rawParagraphs.length > 0) {
+            let bestIdx = -1;
+            let bestScore = 0;
+            for (let k = 0; k < rawParagraphs.length; k++) {
+                const rp = rawParagraphs[k];
+                let sim = computeTextSimilarity(cand.normText, rp.displayText);
+                if (
+                    sim < 0.72 &&
+                    ((rp.displayText.length >= 6 && cand.normText.includes(rp.displayText.slice(0, Math.min(16, rp.displayText.length)))) ||
+                        (cand.normText.length >= 6 && rp.displayText.includes(cand.normText.slice(0, Math.min(16, cand.normText.length)))))
+                ) {
+                    sim = Math.max(sim, 0.74);
+                }
+                // 优先顺序向后匹配，避免同句台词跨段误绑
+                const orderBonus = k >= rawCursor ? Math.max(0, 0.06 - (k - rawCursor) * 0.008) : 0;
+                const score = sim + orderBonus;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestIdx = k;
+                }
+            }
+
+            if (bestIdx >= 0 && bestScore >= 0.42) {
+                matchedRaw = rawParagraphs[bestIdx];
+                if (bestIdx >= rawCursor) {
+                    rawCursor = bestIdx + 1;
+                }
+            } else if (hasActiveRegex) {
+                // 该 DOM 块已被智绘姬正则过滤（例如底部角色属性状态面板 HUD），不编号、不破坏原样显示
+                continue;
+            }
         }
 
-        return {
-            targetEls: matchedEls,
-            bannerEl,
-            unmount: () => {
-                bannerEl.remove();
-                for (const r of railNodes) r.remove();
-                for (const el of matchedEls) {
-                    el.classList.remove('st-chatu8-inline-para-target', 'is-inline-selected');
-                    delete el.dataset.inlineParaIdx;
-                }
-                mesTextEl.classList.remove('st-chatu8-inline-active');
-            },
-        };
+        units.push({
+            el: cand.el,
+            range: cand.range,
+            displayText: matchedRaw ? matchedRaw.displayText : cand.normText,
+            rawLine: matchedRaw ? matchedRaw.rawLine : findBestRawLineInMes(rawMes, cand.normText),
+            hasExistingImage: Boolean(matchedRaw?.hasExistingImage),
+        });
     }
 
-    // 兜底：针对单标签 <br> 换行或特殊美化卡片楼层，挂载无损临时阅读层，退出时一键移除还原原楼层 DOM
-    mesTextEl.classList.add('st-chatu8-inline-active', 'st-chatu8-inline-fallback-mode');
-    const cloneWrap = document.createElement('div');
-    cloneWrap.className = 'st-chatu8-inline-reader-clone';
-    const targetEls = [];
+    // 极端兜底：若正则太激进把所有候选都过滤光了，则直接对全部可见候选块编号，依然绝不隐藏原楼层 DOM
+    if (units.length === 0 && rawDomCandidates.length > 0) {
+        for (const cand of rawDomCandidates) {
+            units.push({
+                el: cand.el,
+                range: cand.range,
+                displayText: cand.normText,
+                rawLine: findBestRawLineInMes(rawMes, cand.normText),
+                hasExistingImage: false,
+            });
+        }
+    }
 
-    paragraphs.forEach((p, idx) => {
-        const block = document.createElement('div');
-        block.className = 'st-chatu8-inline-clone-para st-chatu8-inline-para-target';
-        block.dataset.inlineParaIdx = String(idx);
-        block.innerHTML = `
-            <span class="st-chatu8-inline-rail-hit" data-inline-rail="${idx}" title="按住沿此轨道上下滑动可连续勾选/取消">
-                <span class="st-chatu8-inline-rail-badge">${idx + 1}</span>
-                ${p.hasExistingImage ? '<span class="st-chatu8-inline-img-dot" title="该段已有配图"></span>' : ''}
-            </span>
-            <div class="st-chatu8-inline-clone-text">${escapeHtml(p.displayText)}</div>
-            ${p.hasExistingImage ? '<span class="st-chatu8-para-badge"><i class="fa-regular fa-image"></i> 已有配图</span>' : ''}
-        `;
-        cloneWrap.appendChild(block);
-        targetEls.push(block);
-    });
+    return units;
+}
 
-    mesTextEl.prepend(cloneWrap);
-    mesTextEl.prepend(bannerEl);
-
-    return {
-        targetEls,
-        bannerEl,
-        unmount: () => {
-            bannerEl.remove();
-            cloneWrap.remove();
-            mesTextEl.classList.remove('st-chatu8-inline-active', 'st-chatu8-inline-fallback-mode');
-        },
-    };
+function groupContiguousIndices(sortedIndices) {
+    const groups = [];
+    for (const idx of sortedIndices) {
+        const last = groups[groups.length - 1];
+        if (last && idx === last.end + 1) {
+            last.end = idx;
+        } else {
+            groups.push({ start: idx, end: idx });
+        }
+    }
+    return groups;
 }
 
 function openInlineParagraphSelect({
@@ -1524,7 +1654,6 @@ function openInlineParagraphSelect({
         return;
     }
 
-    // 在同一楼层再次点击消息右上角按钮时，若未携带切换状态则支持干净退出
     if (activeInlineSession && activeInlineSession.mesId === mesId && initialSelectedIndices === null) {
         closeInlineParagraphSelect();
         return;
@@ -1540,37 +1669,125 @@ function openInlineParagraphSelect({
     const swipeKey = msgObj?.swipe_id ?? 0;
     const extraImages = msgObj?.extra?.images?.[swipeKey] || [];
     const { profile: regexProfile } = getActiveChatu8RegexProfile();
-    const paragraphs = parseMessageParagraphs(rawMes, extraImages, regexProfile);
+    const rawParagraphs = parseMessageParagraphs(rawMes, extraImages, regexProfile);
+    const units = buildNonIntrusiveStoryUnits(mesTextEl, rawParagraphs, rawMes, Boolean(regexProfile));
 
-    if (paragraphs.length === 0) {
+    if (units.length === 0) {
         toastr.warning('未在该楼层识别到有效正文段落。', '智绘姬·段落生图助手');
         return;
     }
 
     const selectedIndices = new Set();
+    const undoStack = [];
     if (Array.isArray(initialSelectedIndices)) {
         for (const i of initialSelectedIndices) {
-            if (Number.isInteger(i) && i >= 0 && i < paragraphs.length) {
+            if (Number.isInteger(i) && i >= 0 && i < units.length) {
                 selectedIndices.add(i);
             }
         }
     }
 
-    const mounted = mountInlineParagraphTargets(mesTextEl, paragraphs);
-    const { targetEls, bannerEl } = mounted;
+    const pushUndoSnapshot = (snapSet = selectedIndices) => {
+        const arr = [...snapSet].sort((a, b) => a - b);
+        const prev = undoStack[undoStack.length - 1];
+        if (prev && prev.length === arr.length && prev.every((v, i) => v === arr[i])) return;
+        undoStack.push(arr);
+        if (undoStack.length > 30) undoStack.shift();
+    };
+
+    // 1. 挂载唯一外置左侧序号槽（绝不改动 .mes_text 内部任何美化卡片、头像与已有图片节点！）
+    mesTextEl.classList.add('st-chatu8-inline-active');
     const mesNode = mesTextEl.closest('.mes');
     mesNode?.querySelector('.st-chatu8-para-mes-btn')?.classList.add('is-inline-open');
 
+    const gutterEl = document.createElement('div');
+    gutterEl.className = 'st-chatu8-inline-gutter';
+    const slotEls = [];
+    const rangeHighlightEls = [];
+
+    units.forEach((u, idx) => {
+        const slot = document.createElement('div');
+        slot.className = 'st-chatu8-inline-gutter-slot';
+        slot.dataset.inlineRail = String(idx);
+        slot.title = `第 ${idx + 1} 段（点击勾选，或按住序号列上下滑动连选）`;
+        slot.innerHTML = `
+            <span class="st-chatu8-inline-rail-badge">${idx + 1}</span>
+            ${u.hasExistingImage ? '<span class="st-chatu8-inline-img-dot" title="该段已有配图"></span>' : ''}
+        `;
+        gutterEl.appendChild(slot);
+        slotEls.push(slot);
+
+        if (!u.el && u.range) {
+            const hl = document.createElement('div');
+            hl.className = 'st-chatu8-inline-range-hl';
+            hl.style.display = 'none';
+            gutterEl.appendChild(hl);
+            rangeHighlightEls.push(hl);
+        } else {
+            rangeHighlightEls.push(null);
+        }
+    });
+    mesTextEl.appendChild(gutterEl);
+
+    const getUnitRect = (u) => {
+        if (u.el) return u.el.getBoundingClientRect();
+        if (u.range) return u.range.getBoundingClientRect();
+        return null;
+    };
+
+    const syncGutterPositions = () => {
+        if (!document.body.contains(mesTextEl)) return;
+        const mesRect = mesTextEl.getBoundingClientRect();
+        if (!mesRect || mesRect.height === 0) return;
+
+        for (let i = 0; i < units.length; i++) {
+            const r = getUnitRect(units[i]);
+            const slot = slotEls[i];
+            if (!r || r.height === 0) {
+                slot.style.display = 'none';
+                continue;
+            }
+            const top = Math.max(0, r.top - mesRect.top);
+            const height = Math.max(24, r.height);
+            slot.style.display = 'flex';
+            slot.style.top = `${Math.round(top)}px`;
+            slot.style.height = `${Math.round(height)}px`;
+
+            const hl = rangeHighlightEls[i];
+            if (hl) {
+                hl.style.top = `${Math.round(top - 2)}px`;
+                hl.style.left = `${Math.round(Math.max(32, r.left - mesRect.left - 3))}px`;
+                hl.style.width = `${Math.round(r.width + 6)}px`;
+                hl.style.height = `${Math.round(r.height + 4)}px`;
+            }
+        }
+    };
+
+    // 2. 挂载顶部精简悬浮控制条（固定在酒馆顶栏下方，绝不遮挡手机酒馆底部状态栏与输入框！）
     const dock = document.createElement('div');
     dock.id = 'st-chatu8-inline-dock';
     dock.className = 'st-chatu8-inline-dock';
     dock.innerHTML = `
+        <div class="st-chatu8-inline-dock-bar">
+            <div class="st-chatu8-inline-status" data-role="inline-status"></div>
+            <div class="st-chatu8-inline-actions">
+                <button type="button" class="st-chatu8-para-mini-btn ${initialDemand.trim() ? 'chip-active' : ''}" data-inline-act="toggle-drawer" title="补充生图要求与策略选项">要求</button>
+                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="fill-range" title="已点选首尾两段时，一键连上中间段落">补齐</button>
+                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="undo" disabled>撤回</button>
+                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="clear" disabled>清空</button>
+                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="to-modal" title="切到弹窗选段模式">弹窗</button>
+                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="exit">退出</button>
+                <button type="button" class="st-chatu8-para-btn primary st-chatu8-inline-go-btn" data-inline-act="submit" disabled>
+                    <span>生成</span>
+                </button>
+            </div>
+        </div>
+        <div class="st-chatu8-inline-chips" data-role="inline-chips" style="display:none;"></div>
         <div class="st-chatu8-inline-drawer" data-role="inline-drawer" style="display:none;">
             <div class="st-chatu8-lite-field">
-                <label>补充生图需求（可选）</label>
-                <textarea class="st-chatu8-para-demand-input" data-role="inline-demand" rows="2" placeholder="例如：特写镜头、突出人物眼神与氛围光影...">${escapeHtml(initialDemand)}</textarea>
+                <textarea class="st-chatu8-para-demand-input" data-role="inline-demand" rows="2" placeholder="可选：补充生图要求（如特写镜头、人物神态、构图光影）...">${escapeHtml(initialDemand)}</textarea>
             </div>
-            <div class="st-chatu8-para-options-grid" style="padding:4px 2px 0;">
+            <div class="st-chatu8-para-options-grid" style="padding:2px 2px 0;">
                 <label class="st-chatu8-para-option">
                     <input type="checkbox" data-inline-opt="keepExistingImages" ${settings.keepExistingImages ? 'checked' : ''} />
                     <span>保留同楼旧图</span>
@@ -1589,52 +1806,93 @@ function openInlineParagraphSelect({
                 </label>
             </div>
         </div>
-        <div class="st-chatu8-inline-dock-bar">
-            <div class="st-chatu8-inline-status" data-role="inline-status"></div>
-            <div class="st-chatu8-inline-actions">
-                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="fill-range" title="点一头一尾两段后，一键补齐中间所有段落">↔️ 补齐</button>
-                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="select-all">全选</button>
-                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="clear" style="display:none;">清空</button>
-                <button type="button" class="st-chatu8-para-mini-btn ${initialDemand.trim() ? 'chip-active' : ''}" data-inline-act="toggle-drawer" title="补充生图需求与策略开关">✏️ 需求</button>
-                <button type="button" class="st-chatu8-para-mini-btn" data-inline-act="to-modal" title="切换到经典选段弹窗">🪟 弹窗</button>
-                <button type="button" class="st-chatu8-para-btn primary st-chatu8-inline-go-btn" data-inline-act="submit" disabled>
-                    <i class="fa-solid fa-wand-magic-sparkles"></i>
-                    <span>开始生图</span>
-                </button>
-                <button type="button" class="st-chatu8-inline-close-btn" data-inline-act="exit" title="退出内联选段">&times;</button>
-            </div>
-        </div>
     `;
     document.body.appendChild(dock);
 
+    const positionTopDock = () => {
+        if (!document.body.contains(dock)) return;
+        const vp = getVisualViewportMetrics();
+        const dockWidth = Math.min(720, Math.max(260, vp.width - 14));
+        dock.style.width = `${Math.round(dockWidth)}px`;
+
+        const topBarEl = document.getElementById('top-bar') || document.getElementById('top-settings-holder');
+        let minTop = vp.top + 8;
+        if (topBarEl) {
+            const tbRect = topBarEl.getBoundingClientRect();
+            if (tbRect && tbRect.height > 0 && tbRect.bottom > 0 && tbRect.bottom < vp.top + 110) {
+                minTop = Math.max(minTop, tbRect.bottom + 6);
+            }
+        }
+        const targetLeft = vp.left + (vp.width - dockWidth) / 2;
+        alignFixedElementToClientPos(dock, targetLeft, minTop);
+    };
+
     const statusNode = dock.querySelector('[data-role="inline-status"]');
+    const chipsNode = dock.querySelector('[data-role="inline-chips"]');
     const drawerNode = dock.querySelector('[data-role="inline-drawer"]');
     const demandNode = dock.querySelector('[data-role="inline-demand"]');
+    const undoBtnNode = dock.querySelector('[data-inline-act="undo"]');
     const clearBtnNode = dock.querySelector('[data-inline-act="clear"]');
     const drawerToggleBtn = dock.querySelector('[data-inline-act="toggle-drawer"]');
     const submitBtnNode = dock.querySelector('[data-inline-act="submit"]');
 
     let lastClickedAnchorIdx = null;
-    let suppressClickUntil = 0;
+    let suppressRailClickUntil = 0;
 
     const syncInlineDom = () => {
-        for (let i = 0; i < targetEls.length; i++) {
-            targetEls[i].classList.toggle('is-inline-selected', selectedIndices.has(i));
+        for (let i = 0; i < units.length; i++) {
+            const on = selectedIndices.has(i);
+            slotEls[i].classList.toggle('is-selected', on);
+            if (units[i].el) {
+                units[i].el.classList.toggle('st-chatu8-inline-unit-selected', on);
+            } else if (rangeHighlightEls[i]) {
+                rangeHighlightEls[i].style.display = on ? 'block' : 'none';
+            }
         }
+
         const count = selectedIndices.size;
+        if (undoBtnNode) undoBtnNode.disabled = undoStack.length === 0;
+        if (clearBtnNode) clearBtnNode.disabled = count === 0;
+
         if (count === 0) {
-            statusNode.textContent = `#${mesId}楼 · 沿左侧序号滑选或轻点段落`;
+            statusNode.textContent = '0段 · 点/滑左侧序号';
             submitBtnNode.disabled = true;
-            if (clearBtnNode) clearBtnNode.style.display = 'none';
+            chipsNode.style.display = 'none';
+            chipsNode.innerHTML = '';
         } else {
             const sorted = [...selectedIndices].sort((a, b) => a - b);
-            const chars = sorted.reduce((acc, idx) => acc + (paragraphs[idx]?.displayText.length || 0), 0);
-            statusNode.textContent = `#${mesId}楼 · 已选 ${count} 段 (${chars}字)`;
+            const groups = groupContiguousIndices(sorted);
+            statusNode.textContent = `${count}段 · ${groups.length}组`;
             submitBtnNode.disabled = false;
-            if (clearBtnNode) clearBtnNode.style.display = '';
+            chipsNode.style.display = 'flex';
+            chipsNode.innerHTML = groups
+                .map((g, gIdx) => {
+                    const label = g.start === g.end ? `L${g.start + 1}` : `L${g.start + 1}-L${g.end + 1}`;
+                    return `<button type="button" class="st-chatu8-inline-chip" data-chip-range="${g.start}:${g.end}" title="点击移除 ${label}"><span>组${gIdx + 1} · ${label}</span><b>&times;</b></button>`;
+                })
+                .join('');
         }
+        positionTopDock();
     };
+
+    syncGutterPositions();
     syncInlineDom();
+
+    let resizeObs = null;
+    if (typeof ResizeObserver !== 'undefined') {
+        resizeObs = new ResizeObserver(() => {
+            syncGutterPositions();
+        });
+        resizeObs.observe(mesTextEl);
+    }
+
+    const onViewportChange = () => {
+        positionTopDock();
+        syncGutterPositions();
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.visualViewport?.addEventListener('resize', onViewportChange);
+    window.visualViewport?.addEventListener('scroll', positionTopDock);
 
     dock.querySelectorAll('input[data-inline-opt]').forEach((chk) => {
         chk.addEventListener('change', () => {
@@ -1650,43 +1908,21 @@ function openInlineParagraphSelect({
         drawerToggleBtn?.classList.toggle('chip-active', drawerNode.style.display !== 'none' || hasVal);
     });
 
-    // 正文轻点单选 / Shift 区间连选（保持右侧正文上下滑动 100% 原生滚屏看小说，绝不误触！）
-    const onMesClick = (e) => {
-        const actBtn = e.target.closest('[data-inline-act]');
-        if (actBtn) return;
-        if (Date.now() < suppressClickUntil) {
-            e.preventDefault();
-            e.stopPropagation();
-            return;
-        }
-        const nativeSel = window.getSelection();
-        if (nativeSel && !nativeSel.isCollapsed && nativeSel.toString().trim().length > 0) {
-            return;
-        }
-        const paraEl = e.target.closest('.st-chatu8-inline-para-target');
-        if (!paraEl || !mesTextEl.contains(paraEl)) return;
-        const idx = Number(paraEl.dataset.inlineParaIdx);
-        if (!Number.isInteger(idx) || idx < 0 || idx >= targetEls.length) return;
-
+    chipsNode.addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-chip-range]');
+        if (!chip) return;
         e.preventDefault();
         e.stopPropagation();
-
-        if (e.shiftKey && lastClickedAnchorIdx !== null) {
-            const lo = Math.min(lastClickedAnchorIdx, idx);
-            const hi = Math.max(lastClickedAnchorIdx, idx);
-            for (let i = lo; i <= hi; i++) selectedIndices.add(i);
-            syncInlineDom();
-            return;
-        }
-
-        if (selectedIndices.has(idx)) selectedIndices.delete(idx);
-        else selectedIndices.add(idx);
-        lastClickedAnchorIdx = idx;
+        const [sStr, eStr] = chip.dataset.chipRange.split(':');
+        const lo = Number(sStr);
+        const hi = Number(eStr);
+        if (!Number.isInteger(lo) || !Number.isInteger(hi)) return;
+        pushUndoSnapshot();
+        for (let i = lo; i <= hi; i++) selectedIndices.delete(i);
         syncInlineDom();
-    };
-    mesTextEl.addEventListener('click', onMesClick, true);
+    });
 
-    // 左侧序号轨连续滑动涂抹选段（支持滑到屏幕上下边缘时自动平滑滚动聊天窗 #chat）
+    // 3. 仅监听左侧序号槽点击与上下滑动（点击右侧正文/头像美化/已有图片完全不触发选段，100% 保持原样！）
     const scrollHost = mesTextEl.closest('#chat') || document.scrollingElement || document.documentElement;
     let railSliding = false;
     let railAnchorIdx = -1;
@@ -1697,7 +1933,7 @@ function openInlineParagraphSelect({
     let scrollRaf = 0;
 
     const applyRailRange = (nextIdx) => {
-        if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= targetEls.length) return;
+        if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= units.length) return;
         if (railSliding && nextIdx === railCurrentIdx) return;
         railCurrentIdx = nextIdx;
         const lo = Math.min(railAnchorIdx, railCurrentIdx);
@@ -1712,17 +1948,21 @@ function openInlineParagraphSelect({
     };
 
     const findInlineIdxAtY = (clientY) => {
-        for (let i = 0; i < targetEls.length; i++) {
-            const r = targetEls[i].getBoundingClientRect();
-            if (clientY >= r.top - 6 && clientY <= r.bottom + 6) {
+        let closestIdx = -1;
+        let closestDist = Infinity;
+        for (let i = 0; i < units.length; i++) {
+            const r = getUnitRect(units[i]);
+            if (!r || r.height === 0) continue;
+            if (clientY >= r.top - 4 && clientY <= r.bottom + 4) {
                 return i;
             }
+            const dist = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+            if (dist < closestDist) {
+                closestDist = dist;
+                closestIdx = i;
+            }
         }
-        const firstRect = targetEls[0].getBoundingClientRect();
-        const lastRect = targetEls[targetEls.length - 1].getBoundingClientRect();
-        if (clientY < firstRect.top) return 0;
-        if (clientY > lastRect.bottom) return targetEls.length - 1;
-        return -1;
+        return closestIdx;
     };
 
     const stopRailAutoScroll = () => {
@@ -1737,14 +1977,15 @@ function openInlineParagraphSelect({
             scrollRaf = 0;
             return;
         }
-        const vpH = window.visualViewport?.height || window.innerHeight;
-        const topZone = 74;
-        const bottomZone = vpH - 106;
+        const vp = getVisualViewportMetrics();
+        const dockBottom = dock.getBoundingClientRect().bottom;
+        const topZone = Math.max(vp.top + 68, dockBottom + 18);
+        const bottomZone = vp.top + vp.height - 82;
         let delta = 0;
         if (pointerClientY < topZone) {
-            delta = -Math.ceil(((topZone - pointerClientY) / topZone) * 14);
+            delta = -Math.ceil(((topZone - pointerClientY) / 56) * 13);
         } else if (pointerClientY > bottomZone) {
-            delta = Math.ceil(((pointerClientY - bottomZone) / Math.max(40, vpH - bottomZone)) * 14);
+            delta = Math.ceil(((pointerClientY - bottomZone) / 56) * 13);
         }
         if (delta !== 0 && scrollHost) {
             const before = scrollHost.scrollTop;
@@ -1757,7 +1998,16 @@ function openInlineParagraphSelect({
         scrollRaf = requestAnimationFrame(tickRailAutoScroll);
     };
 
-    const startRailSlide = (idx, clientY) => {
+    const startRailSlide = (idx, clientY, isShiftClick = false) => {
+        pushUndoSnapshot();
+        if (isShiftClick && lastClickedAnchorIdx !== null) {
+            const lo = Math.min(lastClickedAnchorIdx, idx);
+            const hi = Math.max(lastClickedAnchorIdx, idx);
+            for (let i = lo; i <= hi; i++) selectedIndices.add(i);
+            syncInlineDom();
+            suppressRailClickUntil = Date.now() + 400;
+            return;
+        }
         railSnapshot = new Set(selectedIndices);
         railAnchorIdx = idx;
         railCurrentIdx = -1;
@@ -1777,18 +2027,32 @@ function openInlineParagraphSelect({
         railSliding = false;
         stopRailAutoScroll();
         mesTextEl.classList.remove('is-inline-sliding');
-        suppressClickUntil = Date.now() + 400;
+        suppressRailClickUntil = Date.now() + 400;
     };
 
-    const onRailMouseDown = (e) => {
-        if (e.button !== 0) return;
-        const rail = e.target.closest('[data-inline-rail]');
-        if (!rail || !mesTextEl.contains(rail)) return;
-        const idx = Number(rail.dataset.inlineRail);
-        if (!Number.isInteger(idx)) return;
+    gutterEl.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        startRailSlide(idx, e.clientY);
+        if (Date.now() < suppressRailClickUntil) return;
+        const slot = e.target.closest('[data-inline-rail]');
+        if (!slot) return;
+        const idx = Number(slot.dataset.inlineRail);
+        if (!Number.isInteger(idx)) return;
+        pushUndoSnapshot();
+        if (selectedIndices.has(idx)) selectedIndices.delete(idx);
+        else selectedIndices.add(idx);
+        lastClickedAnchorIdx = idx;
+        syncInlineDom();
+    });
+
+    const onGutterMouseDown = (e) => {
+        if (e.button !== 0) return;
+        const slot = e.target.closest('[data-inline-rail]');
+        const idx = slot ? Number(slot.dataset.inlineRail) : findInlineIdxAtY(e.clientY);
+        if (!Number.isInteger(idx) || idx < 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        startRailSlide(idx, e.clientY, Boolean(e.shiftKey));
     };
 
     const onWindowMouseMove = (e) => {
@@ -1803,15 +2067,15 @@ function openInlineParagraphSelect({
         if (railSliding) endRailSlide();
     };
 
-    const onRailTouchStart = (e) => {
+    const onGutterTouchStart = (e) => {
         if (e.touches.length !== 1) return;
-        const rail = e.target.closest('[data-inline-rail]');
-        if (!rail || !mesTextEl.contains(rail)) return;
-        const idx = Number(rail.dataset.inlineRail);
-        if (!Number.isInteger(idx)) return;
+        const t = e.touches[0];
+        const slot = e.target.closest('[data-inline-rail]');
+        const idx = slot ? Number(slot.dataset.inlineRail) : findInlineIdxAtY(t.clientY);
+        if (!Number.isInteger(idx) || idx < 0) return;
         if (e.cancelable) e.preventDefault();
         e.stopPropagation();
-        startRailSlide(idx, e.touches[0].clientY);
+        startRailSlide(idx, t.clientY, false);
     };
 
     const onWindowTouchMove = (e) => {
@@ -1833,8 +2097,8 @@ function openInlineParagraphSelect({
         }
     };
 
-    mesTextEl.addEventListener('mousedown', onRailMouseDown, true);
-    mesTextEl.addEventListener('touchstart', onRailTouchStart, { capture: true, passive: false });
+    gutterEl.addEventListener('mousedown', onGutterMouseDown);
+    gutterEl.addEventListener('touchstart', onGutterTouchStart, { passive: false });
     window.addEventListener('mousemove', onWindowMouseMove);
     window.addEventListener('mouseup', onWindowMouseUp);
     window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
@@ -1863,16 +2127,26 @@ function openInlineParagraphSelect({
             const willShow = drawerNode.style.display === 'none';
             drawerNode.style.display = willShow ? 'flex' : 'none';
             drawerToggleBtn?.classList.toggle('chip-active', willShow || Boolean(demandNode?.value.trim()));
+            positionTopDock();
             if (willShow && !isChatu8MobileMode()) {
                 demandNode?.focus();
             }
             return;
         }
+        if (act === 'undo') {
+            if (!undoStack.length) return;
+            const prev = undoStack.pop();
+            selectedIndices.clear();
+            for (const i of prev) selectedIndices.add(i);
+            syncInlineDom();
+            return;
+        }
         if (act === 'fill-range') {
             if (selectedIndices.size < 2) {
-                toastr.info('先在看文时点一下开头段和结尾段，再点「补齐」即可自动连上中间所有段落', '区间补齐');
+                toastr.info('先点选左侧一头一尾两个序号，点「补齐」即可自动连上中间段落', '区间补齐');
                 return;
             }
+            pushUndoSnapshot();
             const sorted = [...selectedIndices].sort((a, b) => a - b);
             for (let i = sorted[0]; i <= sorted[sorted.length - 1]; i++) {
                 selectedIndices.add(i);
@@ -1880,12 +2154,9 @@ function openInlineParagraphSelect({
             syncInlineDom();
             return;
         }
-        if (act === 'select-all') {
-            for (let i = 0; i < paragraphs.length; i++) selectedIndices.add(i);
-            syncInlineDom();
-            return;
-        }
         if (act === 'clear') {
+            if (!selectedIndices.size) return;
+            pushUndoSnapshot();
             selectedIndices.clear();
             lastClickedAnchorIdx = null;
             syncInlineDom();
@@ -1894,8 +2165,8 @@ function openInlineParagraphSelect({
         if (act === 'submit') {
             const sorted = [...selectedIndices].sort((a, b) => a - b);
             if (!sorted.length) return;
-            const finalText = sorted.map((idx) => paragraphs[idx].displayText).join('\n');
-            const explicitRawLine = paragraphs[sorted[sorted.length - 1]].rawLine;
+            const finalText = sorted.map((idx) => units[idx].displayText).join('\n');
+            const explicitRawLine = units[sorted[sorted.length - 1]].rawLine;
             const extraDemand = (demandNode?.value || '').trim();
             const opts = {
                 keepExistingImages: Boolean(dock.querySelector('input[data-inline-opt="keepExistingImages"]')?.checked),
@@ -1915,14 +2186,6 @@ function openInlineParagraphSelect({
         }
     };
 
-    bannerEl.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-inline-act]');
-        if (!btn) return;
-        e.preventDefault();
-        e.stopPropagation();
-        handleInlineAction(btn.dataset.inlineAct);
-    });
-
     dock.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-inline-act]');
         if (!btn) return;
@@ -1936,18 +2199,23 @@ function openInlineParagraphSelect({
         mesTextEl,
         cleanup: () => {
             endRailSlide();
-            mesTextEl.removeEventListener('click', onMesClick, true);
-            mesTextEl.removeEventListener('mousedown', onRailMouseDown, true);
-            mesTextEl.removeEventListener('touchstart', onRailTouchStart, true);
+            resizeObs?.disconnect();
+            window.removeEventListener('resize', onViewportChange);
+            window.visualViewport?.removeEventListener('resize', onViewportChange);
+            window.visualViewport?.removeEventListener('scroll', positionTopDock);
             window.removeEventListener('mousemove', onWindowMouseMove);
             window.removeEventListener('mouseup', onWindowMouseUp);
             window.removeEventListener('touchmove', onWindowTouchMove);
             window.removeEventListener('touchend', onWindowTouchEnd);
             window.removeEventListener('touchcancel', onWindowTouchEnd);
             document.removeEventListener('keydown', onEscKey);
+            for (const u of units) {
+                u.el?.classList.remove('st-chatu8-inline-unit-selected');
+            }
             mesNode?.querySelector('.st-chatu8-para-mes-btn')?.classList.remove('is-inline-open');
+            gutterEl.remove();
             dock.remove();
-            mounted.unmount();
+            mesTextEl.classList.remove('st-chatu8-inline-active', 'is-inline-sliding');
         },
     };
 }
