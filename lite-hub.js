@@ -31,6 +31,8 @@ const NON_NAI_ENDPOINT_KEY_RE = /^(sdUrl|comfyuiUrl|runninghub.*url|st[-_]chatu8
 // 4. 常见真实 API Token 值特征匹配（即便存在未知键名或自定义 Header 字符串中也会被强制抹除）
 const TOKEN_VALUE_PATTERNS = [
     /\bpst-[A-Za-z0-9_-]{12,}\b/g,
+    /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+    /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
     /\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{8,}\b/g,
     /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{25,}|gsk_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,})\b/g,
     /Bearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
@@ -1680,7 +1682,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.3.2',
+    pluginVersion = '1.4.0',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2534,10 +2536,790 @@ export async function fetchLlmModelsSmart({
     );
 }
 
+// ============================================================================
+// 云端配置工坊引擎（复用插件仓库独立孤儿分支 workshop-data · 自动分片 · 多线加速 · 插件内一键发包）
+// ============================================================================
+
+export const DEFAULT_WORKSHOP_REPO = 'miaomu216/st-chatu8-paragraph-draw';
+export const DEFAULT_WORKSHOP_BRANCH = 'workshop-data';
+export const WORKSHOP_INDEX_MAGIC = 'st-chatu8-lite-workshop-index-v1';
+export const WORKSHOP_PACK_META_MAGIC = 'st-chatu8-lite-workshop-pack-v1';
+const WORKSHOP_GH_TOKEN_STORAGE_KEY = 'st_chatu8_lite_workshop_gh_pat_v1';
+const DEFAULT_SHARD_MAX_BYTES = Math.floor(5.5 * 1024 * 1024); // 5.5 MB/分片，完美低于 jsDelivr 20MB 与 GitHub API 限制
+
+export function utf8StringToBase64(text) {
+    const str = String(text ?? '');
+    if (typeof Buffer !== 'undefined') {
+        return Buffer.from(str, 'utf8').toString('base64');
+    }
+    const bytes = new TextEncoder().encode(str);
+    return uint8ToBase64(bytes);
+}
+
+export function base64ToUtf8String(b64) {
+    const clean = String(b64 ?? '').replace(/\s+/g, '');
+    if (!clean) return '';
+    if (typeof Buffer !== 'undefined') {
+        return Buffer.from(clean, 'base64').toString('utf8');
+    }
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+}
+
+export function parseWorkshopRepoSpec(rawInput) {
+    const raw = String(rawInput || '').trim() || DEFAULT_WORKSHOP_REPO;
+    if (/^https?:\/\//i.test(raw)) {
+        const ghMatch = raw.match(/github\.com\/([^/\s]+)\/([^/\s#?]+)/i);
+        if (ghMatch && !raw.endsWith('.json')) {
+            return {
+                kind: 'github',
+                repoSlug: `${ghMatch[1]}/${ghMatch[2].replace(/\.git$/i, '')}`,
+                branch: DEFAULT_WORKSHOP_BRANCH,
+                directIndexUrl: '',
+            };
+        }
+        return {
+            kind: 'direct_url',
+            repoSlug: '',
+            branch: '',
+            directIndexUrl: raw,
+        };
+    }
+    const atParts = raw.split('@');
+    const slugPart = atParts[0].replace(/^\/+|\/+$/g, '');
+    const branchPart = (atParts[1] || DEFAULT_WORKSHOP_BRANCH).trim() || DEFAULT_WORKSHOP_BRANCH;
+    if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slugPart)) {
+        return {
+            kind: 'github',
+            repoSlug: slugPart,
+            branch: branchPart,
+            directIndexUrl: '',
+        };
+    }
+    return {
+        kind: 'github',
+        repoSlug: DEFAULT_WORKSHOP_REPO,
+        branch: DEFAULT_WORKSHOP_BRANCH,
+        directIndexUrl: '',
+    };
+}
+
+export function slugifyWorkshopPackId(rawIdOrTitle) {
+    const s = String(rawIdOrTitle || '').trim().toLowerCase();
+    const ascii = s
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/-{2,}/g, '-')
+        .replace(/^-+|-+$/g, '');
+    if (ascii.length >= 2) return ascii.slice(0, 48);
+    // 中文标题自动生成稳定短哈希 slug
+    let hash = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+        hash ^= s.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    const hex = (hash >>> 0).toString(16).padStart(8, '0');
+    return `pack-${hex}`;
+}
+
+export function bumpSemverPatch(verStr) {
+    const clean = String(verStr || '1.0.0').trim();
+    const m = clean.match(/^(v?)(\d+)\.(\d+)\.(\d+)(.*)$/i);
+    if (!m) return clean ? `${clean}.1` : '1.0.1';
+    return `${m[1]}${m[2]}.${m[3]}.${Number(m[4]) + 1}${m[5]}`;
+}
+
+/**
+ * 按可选的角色关键词筛选脱敏后的配置（例如只打包「【斗3】」系列角色及其关联服装）
+ */
+export function filterSanitizedConfigByCharacterKeywords(sanitizedConfig, rawKeywords) {
+    const keywords = String(rawKeywords || '')
+        .split(/[,，;；\n]+/)
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+    if (!keywords.length || !sanitizedConfig || typeof sanitizedConfig !== 'object') {
+        return sanitizedConfig;
+    }
+
+    const matchesKw = (text) => {
+        const lower = String(text || '').toLowerCase();
+        return Boolean(lower) && keywords.some((kw) => lower.includes(kw));
+    };
+
+    const keptCharNames = new Set();
+    const linkedOutfits = new Set();
+
+    if (sanitizedConfig.characterPresets && typeof sanitizedConfig.characterPresets === 'object') {
+        const nextChars = {};
+        for (const [charKey, preset] of Object.entries(sanitizedConfig.characterPresets)) {
+            if (matchesKw(charKey) || matchesKw(preset?.nameCN) || matchesKw(preset?.nameEN)) {
+                nextChars[charKey] = preset;
+                keptCharNames.add(charKey);
+                if (Array.isArray(preset?.outfits)) {
+                    preset.outfits.forEach((o) => {
+                        if (typeof o === 'string' && o.trim()) linkedOutfits.add(o.trim());
+                    });
+                }
+            }
+        }
+        sanitizedConfig.characterPresets = nextChars;
+    }
+
+    if (sanitizedConfig.outfitPresets && typeof sanitizedConfig.outfitPresets === 'object') {
+        const nextOutfits = {};
+        for (const [outfitKey, preset] of Object.entries(sanitizedConfig.outfitPresets)) {
+            if (
+                linkedOutfits.has(outfitKey) ||
+                matchesKw(outfitKey) ||
+                matchesKw(preset?.nameCN) ||
+                matchesKw(preset?.owner)
+            ) {
+                nextOutfits[outfitKey] = preset;
+            }
+        }
+        sanitizedConfig.outfitPresets = nextOutfits;
+    }
+
+    return sanitizedConfig;
+}
+
+/**
+ * 将大型预览图字典自动切分为 <= maxShardBytes 的多个 JSON 分片，兼顾 jsDelivr 20MB 限制与下载稳定性
+ */
+export function shardConfigImagesMap(configImages, maxShardBytes = DEFAULT_SHARD_MAX_BYTES) {
+    const entries = Object.entries(configImages || {}).filter(
+        ([k, v]) => k && typeof v === 'string' && v.length > 0,
+    );
+    if (!entries.length) return [];
+
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const byteLen = (s) => (encoder ? encoder.encode(s).byteLength : Buffer.byteLength(s, 'utf8'));
+
+    const shards = [];
+    let currentShard = {};
+    let currentBytes = 2; // "{}"
+
+    for (const [imgId, dataUrl] of entries) {
+        const entryCost = byteLen(JSON.stringify(imgId)) + byteLen(JSON.stringify(dataUrl)) + 4;
+        if (Object.keys(currentShard).length > 0 && currentBytes + entryCost > maxShardBytes) {
+            shards.push(currentShard);
+            currentShard = {};
+            currentBytes = 2;
+        }
+        currentShard[imgId] = dataUrl;
+        currentBytes += entryCost;
+    }
+    if (Object.keys(currentShard).length > 0) {
+        shards.push(currentShard);
+    }
+    return shards;
+}
+
+export function buildWorkshopFetchCandidates(
+    repoSlug,
+    branch,
+    filePath,
+    routeMode = 'auto',
+    { bustCache = false } = {},
+) {
+    const cleanPath = String(filePath || '').replace(/^\/+/, '');
+    const tsQuery = bustCache ? `${cleanPath.includes('?') ? '&' : '?'}_t=${Date.now()}` : '';
+    const rawUrl = `https://raw.githubusercontent.com/${repoSlug}/${branch}/${cleanPath}${tsQuery}`;
+    const apiContentsUrl = `https://api.github.com/repos/${repoSlug}/contents/${cleanPath}?ref=${encodeURIComponent(branch)}${bustCache ? `&_t=${Date.now()}` : ''}`;
+    const ghfastUrl = `https://ghfast.top/https://raw.githubusercontent.com/${repoSlug}/${branch}/${cleanPath}${tsQuery}`;
+    const ghproxyUrl = `https://gh-proxy.com/https://raw.githubusercontent.com/${repoSlug}/${branch}/${cleanPath}${tsQuery}`;
+    const cfJsdelivrUrl = `https://testingcf.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanPath}`;
+    const fastlyJsdelivrUrl = `https://fastly.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanPath}`;
+    const cdnJsdelivrUrl = `https://cdn.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanPath}`;
+
+    if (routeMode === 'mirror') {
+        return [
+            { url: ghfastUrl, kind: 'raw' },
+            { url: ghproxyUrl, kind: 'raw' },
+            { url: cfJsdelivrUrl, kind: 'raw' },
+            { url: rawUrl, kind: 'raw' },
+        ];
+    }
+    if (routeMode === 'jsdelivr') {
+        return bustCache
+            ? [
+                  { url: apiContentsUrl, kind: 'gh_api_raw' },
+                  { url: cfJsdelivrUrl, kind: 'raw' },
+                  { url: fastlyJsdelivrUrl, kind: 'raw' },
+                  { url: cdnJsdelivrUrl, kind: 'raw' },
+              ]
+            : [
+                  { url: cfJsdelivrUrl, kind: 'raw' },
+                  { url: fastlyJsdelivrUrl, kind: 'raw' },
+                  { url: cdnJsdelivrUrl, kind: 'raw' },
+                  { url: ghfastUrl, kind: 'raw' },
+              ];
+    }
+    if (routeMode === 'github') {
+        return bustCache
+            ? [
+                  { url: apiContentsUrl, kind: 'gh_api_raw' },
+                  { url: rawUrl, kind: 'raw' },
+              ]
+            : [
+                  { url: rawUrl, kind: 'raw' },
+                  { url: apiContentsUrl, kind: 'gh_api_raw' },
+              ];
+    }
+
+    // auto 模式：
+    // - 目录 index.json 优先走无缓存的 GitHub API / Raw / 镜像，保证作者发包后 1 秒可见；
+    // - 带版本时间戳路径的分片文件天然无旧缓存污染，优先走国内直连的 jsDelivr CDN 与镜像！
+    if (bustCache) {
+        return [
+            { url: apiContentsUrl, kind: 'gh_api_raw' },
+            { url: rawUrl, kind: 'raw' },
+            { url: ghfastUrl, kind: 'raw' },
+            { url: ghproxyUrl, kind: 'raw' },
+            { url: cfJsdelivrUrl, kind: 'raw' },
+            { url: fastlyJsdelivrUrl, kind: 'raw' },
+        ];
+    }
+    return [
+        { url: cfJsdelivrUrl, kind: 'raw' },
+        { url: fastlyJsdelivrUrl, kind: 'raw' },
+        { url: ghfastUrl, kind: 'raw' },
+        { url: rawUrl, kind: 'raw' },
+        { url: ghproxyUrl, kind: 'raw' },
+    ];
+}
+
+async function fetchJsonWithWorkshopFallback(candidates, { timeoutMs = 12000, allow404Empty = false } = {}) {
+    let lastError = null;
+    let saw404 = 0;
+    for (const cand of candidates) {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+            const headers =
+                cand.kind === 'gh_api_raw'
+                    ? {
+                          Accept: 'application/vnd.github.raw+json',
+                          'X-GitHub-Api-Version': '2022-11-28',
+                      }
+                    : { Accept: 'application/json' };
+            const resp = await fetch(cand.url, {
+                method: 'GET',
+                headers,
+                cache: 'no-store',
+                signal: ctrl ? ctrl.signal : undefined,
+            });
+            if (timer) clearTimeout(timer);
+
+            if (resp.status === 404) {
+                saw404++;
+                // 如果 GitHub 官方 API 或 Raw 明确返回 404，说明分支/目录尚未初始化，立即返回空工坊而不必轮询镜像
+                if (allow404Empty && (cand.kind === 'gh_api_raw' || cand.url.startsWith('https://raw.githubusercontent.com/') || saw404 >= 2)) {
+                    return { notFound: true, data: null };
+                }
+                lastError = new Error('未找到远程文件 (HTTP 404)');
+                continue;
+            }
+            if (!resp.ok) {
+                lastError = new Error(`HTTP ${resp.status}`);
+                continue;
+            }
+            const text = await resp.text();
+            const parsed = JSON.parse(text);
+            return { notFound: false, data: parsed, sourceUrl: cand.url };
+        } catch (err) {
+            if (timer) clearTimeout(timer);
+            lastError = err;
+        }
+    }
+    if (allow404Empty && saw404 > 0) {
+        return { notFound: true, data: null };
+    }
+    throw lastError || new Error('所有下载线路均连接失败，请切换线路或检查网络');
+}
+
+export async function fetchWorkshopCatalog({
+    repoSpecInput = DEFAULT_WORKSHOP_REPO,
+    routeMode = 'auto',
+} = {}) {
+    const spec = parseWorkshopRepoSpec(repoSpecInput);
+    if (spec.kind === 'direct_url') {
+        const sep = spec.directIndexUrl.includes('?') ? '&' : '?';
+        const { notFound, data } = await fetchJsonWithWorkshopFallback(
+            [{ url: `${spec.directIndexUrl}${sep}_t=${Date.now()}`, kind: 'raw' }],
+            { timeoutMs: 12000, allow404Empty: true },
+        );
+        if (notFound || !data) {
+            return { spec, packs: [], updatedAt: '', notInitializedYet: true };
+        }
+        return {
+            spec,
+            packs: Array.isArray(data.packs) ? data.packs : [],
+            updatedAt: data.updatedAt || '',
+            notInitializedYet: false,
+        };
+    }
+
+    const candidates = buildWorkshopFetchCandidates(spec.repoSlug, spec.branch, 'index.json', routeMode, {
+        bustCache: true,
+    });
+    const { notFound, data } = await fetchJsonWithWorkshopFallback(candidates, {
+        timeoutMs: 10000,
+        allow404Empty: true,
+    });
+    if (notFound || !data) {
+        return {
+            spec,
+            packs: [],
+            updatedAt: '',
+            notInitializedYet: true,
+        };
+    }
+    return {
+        spec,
+        packs: Array.isArray(data.packs) ? data.packs : [],
+        updatedAt: data.updatedAt || '',
+        notInitializedYet: false,
+    };
+}
+
+export async function downloadWorkshopPackFull({
+    packEntry,
+    repoSpecInput = DEFAULT_WORKSHOP_REPO,
+    routeMode = 'auto',
+    onProgress = null,
+} = {}) {
+    if (!packEntry || !packEntry.metaPath) {
+        throw new Error('该工坊配置包缺少元数据路径');
+    }
+    const spec = parseWorkshopRepoSpec(repoSpecInput);
+    const shardPaths = Array.isArray(packEntry.imageShardPaths) ? packEntry.imageShardPaths : [];
+    const totalSteps = 1 + shardPaths.length;
+
+    const resolveCandidates = (relOrAbsPath) => {
+        if (/^https?:\/\//i.test(relOrAbsPath)) {
+            return [{ url: relOrAbsPath, kind: 'raw' }];
+        }
+        if (spec.kind === 'direct_url') {
+            const baseDir = spec.directIndexUrl.replace(/\/[^/]*$/, '');
+            return [{ url: `${baseDir}/${relOrAbsPath.replace(/^\/+/, '')}`, kind: 'raw' }];
+        }
+        return buildWorkshopFetchCandidates(spec.repoSlug, spec.branch, relOrAbsPath, routeMode, {
+            bustCache: false,
+        });
+    };
+
+    onProgress?.({ phase: 'meta', step: 0, totalSteps, label: `正在下载配置包主体 (1 / ${totalSteps})...` });
+    const metaRes = await fetchJsonWithWorkshopFallback(resolveCandidates(packEntry.metaPath), {
+        timeoutMs: 20000,
+    });
+    const metaJson = metaRes.data;
+    if (!metaJson || typeof metaJson !== 'object' || !metaJson.chatu8Settings) {
+        throw new Error('下载到的配置包主体格式无效');
+    }
+
+    const mergedImages =
+        metaJson.configImages && typeof metaJson.configImages === 'object'
+            ? { ...metaJson.configImages }
+            : {};
+
+    for (let i = 0; i < shardPaths.length; i++) {
+        onProgress?.({
+            phase: 'shard',
+            step: i + 1,
+            totalSteps,
+            label: `正在下载立绘分片 (${i + 1} / ${shardPaths.length})...`,
+        });
+        const shardRes = await fetchJsonWithWorkshopFallback(resolveCandidates(shardPaths[i]), {
+            timeoutMs: 30000,
+        });
+        const shardObj = shardRes.data?.images || shardRes.data;
+        if (shardObj && typeof shardObj === 'object') {
+            Object.assign(mergedImages, shardObj);
+        }
+    }
+
+    return {
+        format: SHARE_BUNDLE_MAGIC,
+        exportedAt: packEntry.updatedAt || metaJson.exportedAt || new Date().toISOString(),
+        note: packEntry.description || metaJson.note || '',
+        securityAudit: { containsApiKeys: false },
+        chatu8Settings: metaJson.chatu8Settings,
+        configImages: mergedImages,
+        paragraphDrawSettings: metaJson.paragraphDrawSettings || null,
+    };
+}
+
+async function githubApiRequest(path, token, { method = 'GET', body = null, allow404 = false } = {}) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) {
+        throw new Error('请先填写 GitHub Personal Access Token');
+    }
+    const url = path.startsWith('https://') ? path : `https://api.github.com${path}`;
+    const headers = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${cleanToken}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (body !== null) {
+        headers['Content-Type'] = 'application/json';
+    }
+    const resp = await fetch(url, {
+        method,
+        headers,
+        body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    if (allow404 && resp.status === 404) {
+        return { status: 404, data: null };
+    }
+    let json = null;
+    try {
+        json = await resp.json();
+    } catch {
+        json = null;
+    }
+    if (!resp.ok) {
+        const msg = json?.message || `HTTP ${resp.status}`;
+        throw new Error(`GitHub API 请求失败 (${resp.status}): ${msg}`);
+    }
+    return { status: resp.status, data: json };
+}
+
+export async function verifyGithubWorkshopToken({ repoSlug = DEFAULT_WORKSHOP_REPO, token = '' } = {}) {
+    const cleanSlug = parseWorkshopRepoSpec(repoSlug).repoSlug || DEFAULT_WORKSHOP_REPO;
+    const { data } = await githubApiRequest(`/repos/${cleanSlug}`, token);
+    if (data?.permissions && data.permissions.push === false) {
+        throw new Error(`该 Token 对仓库 ${cleanSlug} 没有写入权限，请确认已开启 Contents: Read and write`);
+    }
+    return {
+        fullName: data?.full_name || cleanSlug,
+        private: Boolean(data?.private),
+        canPush: data?.permissions ? Boolean(data.permissions.push) : true,
+    };
+}
+
+/**
+ * 作者在插件内一键将当前配置发布/更新到仓库独立孤儿分支 workshop-data（绝不污染 main 分支，零历史冗余）
+ */
+export async function publishPackToGithubWorkshop({
+    repoSlug = DEFAULT_WORKSHOP_REPO,
+    branch = DEFAULT_WORKSHOP_BRANCH,
+    token = '',
+    packMetaInput,
+    sanitizedChatu8,
+    configImages = {},
+    paragraphDrawSettings = null,
+    onProgress = null,
+} = {}) {
+    const cleanSlug = parseWorkshopRepoSpec(repoSlug).repoSlug || DEFAULT_WORKSHOP_REPO;
+    const packId = slugifyWorkshopPackId(packMetaInput?.id || packMetaInput?.title || 'pack');
+    const title = String(packMetaInput?.title || '').trim();
+    if (!title) {
+        throw new Error('请填写配置包标题');
+    }
+    const version = String(packMetaInput?.version || '1.0.0').trim() || '1.0.0';
+    const author = String(packMetaInput?.author || '').trim() || cleanSlug.split('/')[0];
+    const description = String(packMetaInput?.description || '').trim();
+    const tags = Array.isArray(packMetaInput?.tags)
+        ? packMetaInput.tags.map((t) => String(t || '').trim()).filter(Boolean)
+        : String(packMetaInput?.tags || '')
+              .split(/[,，;；]+/)
+              .map((t) => t.trim())
+              .filter(Boolean);
+    const coverDataUrl = String(packMetaInput?.coverDataUrl || '').trim();
+
+    onProgress?.('正在读取远程工坊分支状态...');
+    const refRes = await githubApiRequest(`/repos/${cleanSlug}/git/ref/heads/${branch}`, token, {
+        allow404: true,
+    });
+    const branchExists = refRes.status !== 404 && Boolean(refRes.data?.object?.sha);
+
+    let existingTreeEntries = [];
+    let existingPacks = [];
+
+    if (branchExists) {
+        const commitSha = refRes.data.object.sha;
+        const treeRes = await githubApiRequest(
+            `/repos/${cleanSlug}/git/trees/${commitSha}?recursive=1`,
+            token,
+        );
+        existingTreeEntries = (treeRes.data?.tree || []).filter((item) => item.type === 'blob');
+
+        const indexEntry = existingTreeEntries.find((item) => item.path === 'index.json');
+        if (indexEntry?.sha) {
+            const blobRes = await githubApiRequest(
+                `/repos/${cleanSlug}/git/blobs/${indexEntry.sha}`,
+                token,
+            );
+            if (blobRes.data?.content) {
+                try {
+                    const parsedIdx = JSON.parse(base64ToUtf8String(blobRes.data.content));
+                    if (Array.isArray(parsedIdx?.packs)) {
+                        existingPacks = parsedIdx.packs;
+                    }
+                } catch {
+                    existingPacks = [];
+                }
+            }
+        }
+    }
+
+    const nowTs = Date.now();
+    const nowIso = new Date(nowTs).toISOString();
+    const versionDir = `packs/${packId}/v_${nowTs}`;
+
+    const shards = shardConfigImagesMap(configImages);
+    const metaPayload = {
+        format: WORKSHOP_PACK_META_MAGIC,
+        id: packId,
+        title,
+        version,
+        author,
+        description,
+        tags,
+        exportedAt: nowIso,
+        securityAudit: { containsApiKeys: false },
+        chatu8Settings: sanitizedChatu8,
+        paragraphDrawSettings,
+    };
+
+    const metaJsonText = JSON.stringify(metaPayload);
+    const shardTexts = shards.map((sh, idx) => ({
+        path: `${versionDir}/images_${String(idx + 1).padStart(3, '0')}.json`,
+        text: JSON.stringify({ shardIndex: idx + 1, totalShards: shards.length, images: sh }),
+    }));
+
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const calcBytes = (s) => (encoder ? encoder.encode(s).byteLength : Buffer.byteLength(s, 'utf8'));
+    const totalPackBytes =
+        calcBytes(metaJsonText) + shardTexts.reduce((acc, item) => acc + calcBytes(item.text), 0);
+
+    const createBlobSha = async (utf8Text) => {
+        const res = await githubApiRequest(`/repos/${cleanSlug}/git/blobs`, token, {
+            method: 'POST',
+            body: {
+                content: utf8StringToBase64(utf8Text),
+                encoding: 'base64',
+            },
+        });
+        return res.data.sha;
+    };
+
+    const totalBlobsToUpload = 1 + shardTexts.length;
+    onProgress?.(`正在上传配置主体 (1 / ${totalBlobsToUpload})...`);
+    const metaPath = `${versionDir}/meta.json`;
+    const metaSha = await createBlobSha(metaJsonText);
+
+    const uploadedShardEntries = [];
+    for (let i = 0; i < shardTexts.length; i++) {
+        onProgress?.(`正在上传立绘数据分片 (${i + 2} / ${totalBlobsToUpload})...`);
+        const sha = await createBlobSha(shardTexts[i].text);
+        uploadedShardEntries.push({
+            path: shardTexts[i].path,
+            mode: '100644',
+            type: 'blob',
+            sha,
+        });
+    }
+
+    const stats = {
+        characterCount: Object.keys(sanitizedChatu8?.characterPresets || {}).length,
+        outfitCount: Object.keys(sanitizedChatu8?.outfitPresets || {}).length,
+        styleCount: Object.keys(sanitizedChatu8?.yushe || {}).length,
+        imageCount: Object.keys(configImages || {}).length,
+        shardCount: shardTexts.length,
+        totalBytes: totalPackBytes,
+    };
+
+    const existingIdx = existingPacks.findIndex((p) => p.id === packId);
+    const prevCreatedAt = existingIdx >= 0 ? existingPacks[existingIdx].createdAt || nowIso : nowIso;
+    const newCatalogEntry = {
+        id: packId,
+        title,
+        version,
+        author,
+        description,
+        tags,
+        coverDataUrl: coverDataUrl || (existingIdx >= 0 ? existingPacks[existingIdx].coverDataUrl || '' : ''),
+        createdAt: prevCreatedAt,
+        updatedAt: nowIso,
+        stats,
+        metaPath,
+        imageShardPaths: shardTexts.map((s) => s.path),
+    };
+
+    const nextPacks =
+        existingIdx >= 0
+            ? existingPacks.map((p, idx) => (idx === existingIdx ? newCatalogEntry : p))
+            : [newCatalogEntry, ...existingPacks];
+
+    const nextIndexJsonText = JSON.stringify(
+        {
+            format: WORKSHOP_INDEX_MAGIC,
+            repo: cleanSlug,
+            branch,
+            updatedAt: nowIso,
+            packs: nextPacks,
+        },
+        null,
+        2,
+    );
+
+    onProgress?.('正在生成工坊索引目录...');
+    const indexSha = await createBlobSha(nextIndexJsonText);
+
+    const readmeNote = `# 🎨 智绘姬·NAI 极简前端 — 云端配置工坊数据分支\n\n本分支 (\`${branch}\`) 为独立孤儿数据分支，仅存放脱敏后的配置工坊包与目录 \`index.json\`，与 \`main\` 插件代码分支完全物理隔离，不会增加插件本体安装与更新体积。\n`;
+    const existingReadme = existingTreeEntries.find((item) => item.path === 'README.md');
+    const readmeSha = existingReadme?.sha || (await createBlobSha(readmeNote));
+
+    // 保留其他未改动配置包的现有 Blob SHA（0 流量复用），自动剔除当前包旧版本的废弃分片
+    const preservedOtherBlobs = existingTreeEntries
+        .filter(
+            (item) =>
+                item.path !== 'index.json' &&
+                item.path !== 'README.md' &&
+                !item.path.startsWith(`packs/${packId}/`),
+        )
+        .map((item) => ({
+            path: item.path,
+            mode: item.mode || '100644',
+            type: 'blob',
+            sha: item.sha,
+        }));
+
+    const fullTree = [
+        { path: 'README.md', mode: '100644', type: 'blob', sha: readmeSha },
+        { path: 'index.json', mode: '100644', type: 'blob', sha: indexSha },
+        ...preservedOtherBlobs,
+        { path: metaPath, mode: '100644', type: 'blob', sha: metaSha },
+        ...uploadedShardEntries,
+    ];
+
+    onProgress?.('正在原子提交工坊分支...');
+    const newTreeRes = await githubApiRequest(`/repos/${cleanSlug}/git/trees`, token, {
+        method: 'POST',
+        body: { tree: fullTree },
+    });
+
+    // parents: [] 保持单层扁平孤儿提交，永久杜绝历史旧分片堆积膨胀仓库体积
+    const commitRes = await githubApiRequest(`/repos/${cleanSlug}/git/commits`, token, {
+        method: 'POST',
+        body: {
+            message: `Workshop publish: ${title} (${packId} v${version})`,
+            tree: newTreeRes.data.sha,
+            parents: [],
+        },
+    });
+
+    const newCommitSha = commitRes.data.sha;
+    if (branchExists) {
+        await githubApiRequest(`/repos/${cleanSlug}/git/refs/heads/${branch}`, token, {
+            method: 'PATCH',
+            body: { sha: newCommitSha, force: true },
+        });
+    } else {
+        await githubApiRequest(`/repos/${cleanSlug}/git/refs`, token, {
+            method: 'POST',
+            body: { ref: `refs/heads/${branch}`, sha: newCommitSha },
+        });
+    }
+
+    return {
+        packEntry: newCatalogEntry,
+        commitSha: newCommitSha,
+        packs: nextPacks,
+    };
+}
+
+export async function deletePackFromGithubWorkshop({
+    repoSlug = DEFAULT_WORKSHOP_REPO,
+    branch = DEFAULT_WORKSHOP_BRANCH,
+    token = '',
+    packId = '',
+} = {}) {
+    const cleanSlug = parseWorkshopRepoSpec(repoSlug).repoSlug || DEFAULT_WORKSHOP_REPO;
+    if (!packId) throw new Error('缺少要下架的配置包 ID');
+
+    const refRes = await githubApiRequest(`/repos/${cleanSlug}/git/ref/heads/${branch}`, token);
+    const commitSha = refRes.data.object.sha;
+    const treeRes = await githubApiRequest(`/repos/${cleanSlug}/git/trees/${commitSha}?recursive=1`, token);
+    const existingTreeEntries = (treeRes.data?.tree || []).filter((item) => item.type === 'blob');
+
+    const indexEntry = existingTreeEntries.find((item) => item.path === 'index.json');
+    let existingPacks = [];
+    if (indexEntry?.sha) {
+        const blobRes = await githubApiRequest(`/repos/${cleanSlug}/git/blobs/${indexEntry.sha}`, token);
+        if (blobRes.data?.content) {
+            const parsedIdx = JSON.parse(base64ToUtf8String(blobRes.data.content));
+            existingPacks = Array.isArray(parsedIdx?.packs) ? parsedIdx.packs : [];
+        }
+    }
+
+    const nextPacks = existingPacks.filter((p) => p.id !== packId);
+    const nowIso = new Date().toISOString();
+    const nextIndexJsonText = JSON.stringify(
+        {
+            format: WORKSHOP_INDEX_MAGIC,
+            repo: cleanSlug,
+            branch,
+            updatedAt: nowIso,
+            packs: nextPacks,
+        },
+        null,
+        2,
+    );
+
+    const idxBlobRes = await githubApiRequest(`/repos/${cleanSlug}/git/blobs`, token, {
+        method: 'POST',
+        body: {
+            content: utf8StringToBase64(nextIndexJsonText),
+            encoding: 'base64',
+        },
+    });
+
+    const keptBlobs = existingTreeEntries
+        .filter((item) => item.path !== 'index.json' && !item.path.startsWith(`packs/${packId}/`))
+        .map((item) => ({
+            path: item.path,
+            mode: item.mode || '100644',
+            type: 'blob',
+            sha: item.sha,
+        }));
+
+    const newTreeRes = await githubApiRequest(`/repos/${cleanSlug}/git/trees`, token, {
+        method: 'POST',
+        body: {
+            tree: [
+                { path: 'index.json', mode: '100644', type: 'blob', sha: idxBlobRes.data.sha },
+                ...keptBlobs,
+            ],
+        },
+    });
+
+    const commitRes = await githubApiRequest(`/repos/${cleanSlug}/git/commits`, token, {
+        method: 'POST',
+        body: {
+            message: `Workshop remove pack: ${packId}`,
+            tree: newTreeRes.data.sha,
+            parents: [],
+        },
+    });
+
+    await githubApiRequest(`/repos/${cleanSlug}/git/refs/heads/${branch}`, token, {
+        method: 'PATCH',
+        body: { sha: commitRes.data.sha, force: true },
+    });
+
+    return { packs: nextPacks, commitSha: commitRes.data.sha };
+}
+
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.3.2',
+    pluginVersion = '1.4.0',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2556,6 +3338,21 @@ export function openChatu8LiteHub({
     let pendingImportBundle = null;
     let quickstartPulledModels = [];
     let quickstartManualModelOpen = false;
+
+    const workshopState = {
+        loadedOnce: false,
+        loading: false,
+        errorMsg: '',
+        notInitializedYet: false,
+        packs: [],
+        updatedAt: '',
+        searchQuery: '',
+        activeTag: 'all',
+        publisherOpen: false,
+        editingPackId: '',
+        customCoverDataUrl: '',
+        confirmingDownloadId: '',
+    };
     let charLiveSyncTimer = null;
     let naiLiveSyncTimer = null;
 
@@ -2622,6 +3419,7 @@ export function openChatu8LiteHub({
 
         <div class="st-chatu8-lite-tabs" role="tablist">
             <button type="button" class="st-chatu8-lite-tab active" data-tab="quickstart">🚀 快速上手 &amp; 配置包</button>
+            <button type="button" class="st-chatu8-lite-tab" data-tab="workshop">🏪 配置工坊</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="nai">🎨 NAI 绘图</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="character">👥 角色与服装</button>
             <button type="button" class="st-chatu8-lite-tab" data-tab="llm">🤖 LLM 生词</button>
@@ -2804,10 +3602,16 @@ export function openChatu8LiteHub({
                         <div class="st-chatu8-lite-card-title">📥 一键导入配置包</div>
                         <div class="st-chatu8-lite-card-desc">导入 <code>.json</code> 配置文件（画风串、角色预览图与服装、LLM 预设与正则一步到位，自动保留本地已填密钥不被清空）</div>
                     </div>
-                    <button type="button" class="st-chatu8-para-btn primary" data-action="pick-import-file">
-                        <i class="fa-solid fa-file-import"></i>
-                        <span>选择配置文件导入</span>
-                    </button>
+                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;justify-content:flex-end;">
+                        <button type="button" class="st-chatu8-para-btn cancel" data-action="jump-to-workshop" style="padding:7px 12px;font-size:12.5px;">
+                            <i class="fa-solid fa-store"></i>
+                            <span>🏪 在线配置工坊</span>
+                        </button>
+                        <button type="button" class="st-chatu8-para-btn primary" data-action="pick-import-file">
+                            <i class="fa-solid fa-file-import"></i>
+                            <span>本地文件导入</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="st-chatu8-lite-import-preview" data-role="import-preview-box" style="display:none;"></div>
@@ -3230,6 +4034,15 @@ export function openChatu8LiteHub({
                 btn.disabled = false;
                 btn.innerHTML = origHtml;
             }
+        });
+
+        bodyEl.querySelector('[data-action="jump-to-workshop"]')?.addEventListener('click', () => {
+            currentTab = 'workshop';
+            onTabChange?.(currentTab);
+            modal.querySelectorAll('.st-chatu8-lite-tab').forEach((b) => {
+                b.classList.toggle('active', b.dataset.tab === 'workshop');
+            });
+            renderActiveTab();
         });
 
         bodyEl.querySelector('[data-action="pick-import-file"]')?.addEventListener('click', () => {
@@ -6343,6 +7156,928 @@ export function openChatu8LiteHub({
         });
     }
 
+    // ------------------------------------------------------------------------
+    // Tab 2: 🏪 云端配置工坊（在线浏览下载 + 作者插件内一键发包/更新/下架）
+    // ------------------------------------------------------------------------
+    async function renderWorkshopTab({ forceRefresh = false } = {}) {
+        const paraSettings = getParaSettings() || {};
+        const repoSpecStr = String(paraSettings.workshopRepo || DEFAULT_WORKSHOP_REPO).trim() || DEFAULT_WORKSHOP_REPO;
+        const routeMode = String(paraSettings.workshopRoute || 'auto');
+        const installedMap =
+            paraSettings.installedWorkshopPacks && typeof paraSettings.installedWorkshopPacks === 'object'
+                ? paraSettings.installedWorkshopPacks
+                : {};
+
+        let savedGhToken = '';
+        try {
+            savedGhToken = localStorage.getItem(WORKSHOP_GH_TOKEN_STORAGE_KEY) || '';
+        } catch {
+            savedGhToken = '';
+        }
+
+        if ((!workshopState.loadedOnce || forceRefresh) && !workshopState.loading) {
+            workshopState.loading = true;
+            workshopState.errorMsg = '';
+            bodyEl.innerHTML = `
+                <div class="st-chatu8-lite-loading">
+                    <i class="fa-solid fa-spinner fa-spin"></i>
+                    <span>正在连接云端配置工坊 (${escapeHtml(repoSpecStr)})...</span>
+                </div>
+            `;
+            try {
+                const res = await fetchWorkshopCatalog({
+                    repoSpecInput: repoSpecStr,
+                    routeMode,
+                });
+                workshopState.packs = res.packs;
+                workshopState.updatedAt = res.updatedAt;
+                workshopState.notInitializedYet = res.notInitializedYet;
+                workshopState.loadedOnce = true;
+            } catch (err) {
+                workshopState.errorMsg = err?.message || String(err);
+                workshopState.loadedOnce = true;
+            } finally {
+                workshopState.loading = false;
+            }
+        }
+
+        const allTags = [];
+        const tagSeen = new Set();
+        for (const p of workshopState.packs) {
+            if (Array.isArray(p?.tags)) {
+                for (const t of p.tags) {
+                    const clean = String(t || '').trim();
+                    if (clean && !tagSeen.has(clean)) {
+                        tagSeen.add(clean);
+                        allTags.push(clean);
+                    }
+                }
+            }
+        }
+        if (workshopState.activeTag !== 'all' && !tagSeen.has(workshopState.activeTag)) {
+            workshopState.activeTag = 'all';
+        }
+
+        const kw = workshopState.searchQuery.trim().toLowerCase();
+        const filteredPacks = workshopState.packs.filter((p) => {
+            if (workshopState.activeTag !== 'all') {
+                const pTags = Array.isArray(p?.tags) ? p.tags : [];
+                if (!pTags.includes(workshopState.activeTag)) return false;
+            }
+            if (!kw) return true;
+            const hay = [p?.title, p?.description, p?.author, p?.id, ...(p?.tags || [])]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+            return hay.includes(kw);
+        });
+
+        // 收集当前本地拥有预览图的角色候选，供作者发包时一键选作工坊封面
+        const chatu8Mem = getChatu8Settings() || {};
+        const coverCharCandidates = [];
+        if (chatu8Mem.characterPresets && typeof chatu8Mem.characterPresets === 'object') {
+            for (const charName of Object.keys(chatu8Mem.characterPresets)) {
+                const g = getPresetPhotoGalleryInfo('char', charName, chatu8Mem);
+                if (g.imageIds.length > 0) {
+                    coverCharCandidates.push({
+                        charName,
+                        imageId: g.imageIds[g.currentIndex],
+                    });
+                }
+            }
+        }
+
+        const editingPack = workshopState.editingPackId
+            ? workshopState.packs.find((p) => p.id === workshopState.editingPackId) || null
+            : null;
+        const pubDefaultTitle = editingPack ? editingPack.title : '';
+        const pubDefaultId = editingPack ? editingPack.id : '';
+        const pubDefaultVer = editingPack ? bumpSemverPatch(editingPack.version || '1.0.0') : '1.0.0';
+        const pubDefaultAuthor = editingPack
+            ? editingPack.author || 'miaomu216'
+            : parseWorkshopRepoSpec(repoSpecStr).repoSlug.split('/')[0] || 'miaomu216';
+        const pubDefaultTags = editingPack && Array.isArray(editingPack.tags) ? editingPack.tags.join(', ') : '';
+        const pubDefaultDesc = editingPack ? editingPack.description || '' : '';
+        const activeCoverPreview =
+            workshopState.customCoverDataUrl || (editingPack ? editingPack.coverDataUrl || '' : '');
+
+        const renderPackCardHtml = (pack) => {
+            const pid = String(pack.id || '');
+            const installed = installedMap[pid] || null;
+            const hasUpdate =
+                installed &&
+                ((pack.version && installed.version && pack.version !== installed.version) ||
+                    (pack.updatedAt && installed.updatedAt && pack.updatedAt > installed.updatedAt));
+            const stats = pack.stats || {};
+            const dateStr = pack.updatedAt ? String(pack.updatedAt).slice(0, 10) : '';
+            const sizeStr = stats.totalBytes ? formatByteSize(stats.totalBytes) : '';
+            const isConfirming = workshopState.confirmingDownloadId === pid;
+
+            let statusBadgeHtml = '';
+            if (hasUpdate) {
+                statusBadgeHtml = `<span class="st-chatu8-lite-ws-badge is-update">🔥 有更新 (${escapeHtml(installed.version || '旧版')} → ${escapeHtml(pack.version || '新版')})</span>`;
+            } else if (installed) {
+                statusBadgeHtml = `<span class="st-chatu8-lite-ws-badge is-installed">✅ 已安装 v${escapeHtml(installed.version || pack.version || '1.0')}</span>`;
+            }
+
+            const coverHtml = pack.coverDataUrl
+                ? `<img src="${escapeHtml(pack.coverDataUrl)}" alt="${escapeHtml(pack.title || pid)}" loading="lazy" />`
+                : `<div class="st-chatu8-lite-ws-cover-fallback">
+                       <i class="fa-solid fa-palette"></i>
+                       <span>${escapeHtml((pack.title || '配置包').slice(0, 8))}</span>
+                   </div>`;
+
+            return `
+                <div class="st-chatu8-lite-ws-card ${hasUpdate ? 'has-update' : ''}" data-ws-card="${escapeHtml(pid)}">
+                    <div class="st-chatu8-lite-ws-cover">
+                        ${coverHtml}
+                        <span class="st-chatu8-lite-ws-ver-tag">v${escapeHtml(pack.version || '1.0.0')}</span>
+                        ${sizeStr ? `<span class="st-chatu8-lite-ws-size-tag">${escapeHtml(sizeStr)}</span>` : ''}
+                    </div>
+                    <div class="st-chatu8-lite-ws-body">
+                        <div class="st-chatu8-lite-ws-title-row">
+                            <div class="st-chatu8-lite-ws-title">${escapeHtml(pack.title || pid)}</div>
+                            ${statusBadgeHtml}
+                        </div>
+                        <div class="st-chatu8-lite-ws-meta">
+                            <span><i class="fa-solid fa-user-pen"></i> ${escapeHtml(pack.author || '匿名')}</span>
+                            ${dateStr ? `<span><i class="fa-regular fa-clock"></i> ${escapeHtml(dateStr)}</span>` : ''}
+                        </div>
+                        <div class="st-chatu8-lite-ws-stats">
+                            ${stats.characterCount ? `<span>👤 ${stats.characterCount} 角色</span>` : ''}
+                            ${stats.outfitCount ? `<span>👗 ${stats.outfitCount} 服装</span>` : ''}
+                            ${stats.styleCount ? `<span>🖌️ ${stats.styleCount} 画风</span>` : ''}
+                            ${stats.imageCount ? `<span>🖼️ ${stats.imageCount} 立绘</span>` : ''}
+                        </div>
+                        ${
+                            Array.isArray(pack.tags) && pack.tags.length > 0
+                                ? `<div class="st-chatu8-lite-ws-tags">${pack.tags
+                                      .map((t) => `<span class="st-chatu8-lite-ws-tag">${escapeHtml(t)}</span>`)
+                                      .join('')}</div>`
+                                : ''
+                        }
+                        ${
+                            pack.description
+                                ? `<div class="st-chatu8-lite-ws-desc">${escapeHtml(pack.description)}</div>`
+                                : ''
+                        }
+
+                        <div class="st-chatu8-lite-ws-actions">
+                            ${
+                                isConfirming
+                                    ? `
+                                <div class="st-chatu8-lite-ws-install-box" data-ws-install-box="${escapeHtml(pid)}">
+                                    <div class="st-chatu8-lite-ws-install-hint">自动保护你本地已填的 NAI / LLM 密钥不被覆盖：</div>
+                                    <label class="st-chatu8-para-option">
+                                        <input type="radio" name="ws_merge_mode_${escapeHtml(pid)}" value="merge" checked />
+                                        <span>🔄 智能合并（保留本地其他角色与预设）</span>
+                                    </label>
+                                    <label class="st-chatu8-para-option">
+                                        <input type="radio" name="ws_merge_mode_${escapeHtml(pid)}" value="replace" />
+                                        <span>⚡ 完整对齐（与该配置包列表完全一致）</span>
+                                    </label>
+                                    <div class="st-chatu8-lite-ws-progress" data-ws-prog="${escapeHtml(pid)}" style="display:none;"></div>
+                                    <div class="st-chatu8-lite-row-end" style="gap:6px;margin-top:6px;">
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-ws-cancel-dl="${escapeHtml(pid)}">取消</button>
+                                        <button type="button" class="st-chatu8-para-btn primary" data-ws-do-dl="${escapeHtml(pid)}" style="padding:6px 12px;font-size:12.5px;">
+                                            <i class="fa-solid fa-cloud-arrow-down"></i>
+                                            <span>确认下载并应用</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            `
+                                    : `
+                                <button type="button" class="st-chatu8-para-btn ${installed && !hasUpdate ? 'cancel' : 'primary'}" data-ws-open-dl="${escapeHtml(pid)}" style="width:100%;justify-content:center;">
+                                    <i class="fa-solid ${hasUpdate ? 'fa-arrows-rotate' : 'fa-cloud-arrow-down'}"></i>
+                                    <span>${hasUpdate ? '一键更新此配置包' : installed ? '重新下载并应用' : '一键下载并应用'}</span>
+                                </button>
+                            `
+                            }
+                        </div>
+                    </div>
+                </div>
+            `;
+        };
+
+        bodyEl.innerHTML = `
+            <div class="st-chatu8-lite-card">
+                <div class="st-chatu8-lite-card-head">
+                    <div>
+                        <div class="st-chatu8-lite-card-title">🏪 云端配置工坊（在线一键拉取 · 免传文件）</div>
+                        <div class="st-chatu8-lite-card-desc">
+                            直接在线浏览并远程下载画风、角色立绘与服装配置包，自动保留本地 API 密钥；配置数据独立存放在 <code>workshop-data</code> 分支，不占用插件本体更新体积
+                        </div>
+                    </div>
+                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;justify-content:flex-end;">
+                        <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="refresh">
+                            <i class="fa-solid fa-arrows-rotate"></i> 刷新列表
+                        </button>
+                        <button type="button" class="st-chatu8-para-mini-btn ${workshopState.publisherOpen ? 'chip-active' : ''}" data-ws-action="toggle-publisher">
+                            <i class="fa-solid fa-cloud-arrow-up"></i> ${workshopState.publisherOpen ? '收起作者发布台' : '🛠️ 作者发布 / 管理'}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="st-chatu8-lite-ws-toolbar">
+                    <div class="st-chatu8-lite-secret-row" style="flex:2 1 220px;">
+                        <input type="search" class="st-chatu8-lite-input" data-ws-field="search" value="${escapeHtml(workshopState.searchQuery)}" placeholder="🔍 搜索配置包标题、标签、角色说明..." />
+                    </div>
+                    <div class="st-chatu8-lite-secret-row" style="flex:1 1 170px;">
+                        <select class="st-chatu8-lite-select" data-ws-field="route" title="切换下载加速线路">
+                            <option value="auto" ${routeMode === 'auto' ? 'selected' : ''}>⚡ 自动多线竞速（推荐）</option>
+                            <option value="mirror" ${routeMode === 'mirror' ? 'selected' : ''}>🌐 国内镜像加速 (ghfast)</option>
+                            <option value="jsdelivr" ${routeMode === 'jsdelivr' ? 'selected' : ''}>🚀 jsDelivr CDN 加速</option>
+                            <option value="github" ${routeMode === 'github' ? 'selected' : ''}>🐙 GitHub 官方直连</option>
+                        </select>
+                    </div>
+                    <div class="st-chatu8-lite-secret-row" style="flex:1.4 1 220px;">
+                        <input type="text" class="st-chatu8-lite-input" data-ws-field="repo" value="${escapeHtml(repoSpecStr)}" placeholder="仓库名 owner/repo 或 index.json 链接" title="默认连接官方工坊仓库，也可切换为其他作者的兼容工坊源" />
+                        <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="apply-repo">切换源</button>
+                        ${repoSpecStr !== DEFAULT_WORKSHOP_REPO ? `<button type="button" class="st-chatu8-para-mini-btn" data-ws-action="reset-repo" title="恢复默认仓库">默认</button>` : ''}
+                    </div>
+                </div>
+
+                ${
+                    allTags.length > 0
+                        ? `<div class="st-chatu8-lite-ws-filter-tags">
+                               <button type="button" class="st-chatu8-para-mini-btn ${workshopState.activeTag === 'all' ? 'chip-active' : ''}" data-ws-tag="all">全部 (${workshopState.packs.length})</button>
+                               ${allTags
+                                   .map(
+                                       (t) =>
+                                           `<button type="button" class="st-chatu8-para-mini-btn ${workshopState.activeTag === t ? 'chip-active' : ''}" data-ws-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`,
+                                   )
+                                   .join('')}
+                           </div>`
+                        : ''
+                }
+            </div>
+
+            ${
+                workshopState.publisherOpen
+                    ? `
+                <div class="st-chatu8-lite-card highlight-card st-chatu8-lite-ws-pub-card">
+                    <div class="st-chatu8-lite-row-between" style="flex-wrap:wrap;gap:8px;">
+                        <div>
+                            <div class="st-chatu8-lite-card-title">🛠️ 作者云端发包 &amp; 工坊管理台</div>
+                            <div class="st-chatu8-lite-card-desc">
+                                直接在插件内将当前配置自动脱敏、按 5.5MB 自动分片并推送至仓库独立 <code>workshop-data</code> 分支（GitHub Token 仅保存在你当前浏览器本地 <code>localStorage</code>，绝不写入酒馆配置或随包导出）
+                            </div>
+                        </div>
+                    </div>
+
+                    <details class="st-chatu8-lite-ws-token-guide">
+                        <summary>💡 首次发包：如何用 30 秒获取安全的单仓库 GitHub Token？（点此展开）</summary>
+                        <ol>
+                            <li>登录 GitHub 打开右上角头像 → <b>Settings</b> → 左侧最底部 <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>。</li>
+                            <li>在 <b>Repository access</b> 勾选 <b>Only select repositories</b>，只选你的插件仓库 <code>${escapeHtml(parseWorkshopRepoSpec(repoSpecStr).repoSlug || DEFAULT_WORKSHOP_REPO)}</code>。</li>
+                            <li>展开 <b>Permissions → Repository permissions</b>，找到 <b>Contents</b> 改为 <b>Read and write</b>，划到底部生成并复制 <code>github_pat_...</code> 粘贴到下方即可。</li>
+                        </ol>
+                    </details>
+
+                    <div class="st-chatu8-lite-grid-2" style="margin-top:8px;">
+                        <div class="st-chatu8-lite-field full-span">
+                            <label>GitHub Personal Access Token（仅存本机浏览器，具备该仓库 <code>Contents: Read and write</code> 权限）</label>
+                            <div class="st-chatu8-lite-secret-row">
+                                <input type="password" class="st-chatu8-lite-input" data-ws-pub="token" value="${escapeHtml(savedGhToken)}" placeholder="粘贴 github_pat_... 或 ghp_... 令牌" autocomplete="off" />
+                                <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="toggle-gh-token">显示</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="verify-gh-token">🔍 验证权限</button>
+                            </div>
+                        </div>
+
+                        <div class="st-chatu8-lite-field">
+                            <label>发布模式（新建配置包 或 选择已有包推送新版本）</label>
+                            <select class="st-chatu8-lite-select" data-ws-pub="edit-target">
+                                <option value="">➕ 发布全新配置包</option>
+                                ${workshopState.packs
+                                    .map(
+                                        (p) =>
+                                            `<option value="${escapeHtml(p.id)}" ${workshopState.editingPackId === p.id ? 'selected' : ''}>🔄 更新已有包：${escapeHtml(p.title)} (当前 v${escapeHtml(p.version || '1.0.0')})</option>`,
+                                    )
+                                    .join('')}
+                            </select>
+                        </div>
+
+                        <div class="st-chatu8-lite-field">
+                            <label>配置包标题（必填，展示在工坊卡片顶部）</label>
+                            <input type="text" class="st-chatu8-lite-input" data-ws-pub="title" value="${escapeHtml(pubDefaultTitle)}" placeholder="例如：斗罗 & 全职国漫风角色立绘整合包" />
+                        </div>
+
+                        <div class="st-chatu8-lite-field">
+                            <label>唯一标识 ID（英文/数字/连字符，留空自动生成）</label>
+                            <input type="text" class="st-chatu8-lite-input" data-ws-pub="id" value="${escapeHtml(pubDefaultId)}" ${editingPack ? 'readonly' : ''} placeholder="例如：douluo-pack（留空自动生成）" />
+                        </div>
+
+                        <div class="st-chatu8-lite-field">
+                            <div class="st-chatu8-lite-grid-2" style="gap:6px;">
+                                <div class="st-chatu8-lite-field">
+                                    <label>版本号</label>
+                                    <input type="text" class="st-chatu8-lite-input" data-ws-pub="version" value="${escapeHtml(pubDefaultVer)}" placeholder="1.0.0" />
+                                </div>
+                                <div class="st-chatu8-lite-field">
+                                    <label>作者署名</label>
+                                    <input type="text" class="st-chatu8-lite-input" data-ws-pub="author" value="${escapeHtml(pubDefaultAuthor)}" placeholder="miaomu216" />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="st-chatu8-lite-field">
+                            <label>分类标签（用逗号分隔，支持工坊顶部一键筛选）</label>
+                            <input type="text" class="st-chatu8-lite-input" data-ws-pub="tags" value="${escapeHtml(pubDefaultTags)}" placeholder="例如：斗罗大陆, 全职法师, NAI4.5" />
+                        </div>
+
+                        <div class="st-chatu8-lite-field">
+                            <label>按角色名关键词筛选打包（可选，留空打包全部角色与服装）</label>
+                            <input type="text" class="st-chatu8-lite-input" data-ws-pub="char-filter" placeholder="例如填 【斗3】, 【斗4】 则只打包对应角色及其关联服装" />
+                        </div>
+
+                        <div class="st-chatu8-lite-field full-span">
+                            <label>配置包简介 / 更新说明</label>
+                            <textarea class="st-chatu8-para-demand-input" rows="2" data-ws-pub="desc" placeholder="写明包含的角色范围、适用模型（如 NAI 4.5 / NAI 5）或本次更新内容...">${escapeHtml(pubDefaultDesc)}</textarea>
+                        </div>
+
+                        <div class="st-chatu8-lite-field full-span">
+                            <label>卡片封面预览图（可直接从现有角色立绘点选一张做封面，或上传本地图片）</label>
+                            <div class="st-chatu8-lite-ws-cover-picker">
+                                <div class="st-chatu8-lite-ws-cover-thumb" data-role="ws-pub-cover-preview">
+                                    ${
+                                        activeCoverPreview
+                                            ? `<img src="${escapeHtml(activeCoverPreview)}" alt="封面预览" />`
+                                            : `<span>暂无封面</span>`
+                                    }
+                                </div>
+                                <div style="flex:1;display:flex;flex-direction:column;gap:6px;min-width:0;">
+                                    <select class="st-chatu8-lite-select" data-ws-pub="cover-from-char">
+                                        <option value="">🖼️ 从当前角色库点选一张角色立绘作为封面...</option>
+                                        ${coverCharCandidates
+                                            .map(
+                                                (c) =>
+                                                    `<option value="${escapeHtml(c.imageId)}">${escapeHtml(c.charName)}</option>`,
+                                            )
+                                            .join('')}
+                                    </select>
+                                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="upload-cover">📁 上传本地图片做封面</button>
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="clear-cover">清除封面</button>
+                                        <input type="file" accept="image/*" data-role="ws-cover-file-input" style="display:none;" />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="st-chatu8-para-options-grid" style="margin-top:8px;padding:8px 10px;">
+                        <label class="st-chatu8-para-option"><input type="checkbox" data-ws-mod="nai" checked /><span>包含 NAI 参数与画师串</span></label>
+                        <label class="st-chatu8-para-option"><input type="checkbox" data-ws-mod="character" checked /><span>包含角色与服装预设库</span></label>
+                        <label class="st-chatu8-para-option"><input type="checkbox" data-ws-mod="llm" checked /><span>包含 LLM 提示词预设</span></label>
+                        <label class="st-chatu8-para-option"><input type="checkbox" data-ws-mod="regex" checked /><span>包含正则与插图显示设置</span></label>
+                        <label class="st-chatu8-para-option"><input type="checkbox" data-ws-mod="para" checked /><span>包含段落生图配置</span></label>
+                        <label class="st-chatu8-para-option"><input type="checkbox" data-ws-opt="scrubUrls" checked /><span>清空自定义反代与 LLM 接口网址（公开工坊推荐勾选）</span></label>
+                    </div>
+
+                    <div class="st-chatu8-lite-secret-row" style="margin-top:8px;flex-wrap:wrap;justify-content:space-between;">
+                        <select class="st-chatu8-lite-select" data-ws-opt="imgMode" style="max-width:360px;">
+                            <option value="compressed" selected>🪶 仅打包每个角色/服装当前选中封面（轻量缩略图 · 推荐）</option>
+                            <option value="original">🖼️ 仅打包当前选中封面（无损原图）</option>
+                            <option value="none">🚫 不打包预览图（纯文本设定）</option>
+                        </select>
+                        <button type="button" class="st-chatu8-para-btn primary" data-ws-action="do-publish">
+                            <i class="fa-solid fa-rocket"></i>
+                            <span>${editingPack ? '🚀 推送更新到云端工坊' : '🚀 一键发布到云端工坊'}</span>
+                        </button>
+                    </div>
+                    <div class="st-chatu8-lite-ws-pub-status" data-role="ws-pub-status" style="display:none;"></div>
+
+                    ${
+                        workshopState.packs.length > 0
+                            ? `
+                        <div class="st-chatu8-lite-ws-manage-list">
+                            <div class="st-chatu8-lite-muted" style="margin-bottom:6px;font-weight:600;">📋 已上架配置包管理（点击可载入发新版或从云端下架删除）：</div>
+                            ${workshopState.packs
+                                .map(
+                                    (p) => `
+                                <div class="st-chatu8-lite-ws-manage-row">
+                                    <span><b>${escapeHtml(p.title)}</b> <code>${escapeHtml(p.id)}</code> · v${escapeHtml(p.version || '1.0.0')}</span>
+                                    <div class="st-chatu8-lite-secret-row">
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-ws-edit-pack="${escapeHtml(p.id)}">📝 编辑/发新版</button>
+                                        <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-ws-del-pack="${escapeHtml(p.id)}">🗑️ 下架删除</button>
+                                    </div>
+                                </div>
+                            `,
+                                )
+                                .join('')}
+                        </div>
+                    `
+                            : ''
+                    }
+                </div>
+            `
+                    : ''
+            }
+
+            ${
+                workshopState.errorMsg
+                    ? `
+                <div class="st-chatu8-lite-banner-warn">
+                    <span>⚠️ 连接配置工坊失败：${escapeHtml(workshopState.errorMsg)}（可尝试在上方切换「国内镜像加速」或「jsDelivr CDN」后点刷新）</span>
+                    <button type="button" class="st-chatu8-para-mini-btn" data-ws-action="refresh">重试</button>
+                </div>
+            `
+                    : workshopState.notInitializedYet || workshopState.packs.length === 0
+                        ? `
+                <div class="st-chatu8-lite-card" style="text-align:center;padding:28px 16px;">
+                    <div style="font-size:32px;margin-bottom:8px;">🏪</div>
+                    <div class="st-chatu8-lite-card-title" style="justify-content:center;">当前工坊暂未上架配置包</div>
+                    <div class="st-chatu8-lite-card-desc" style="max-width:480px;margin:6px auto 14px;">
+                        如果你是仓库作者，点击右上角「<b>🛠️ 作者发布 / 管理</b>」填入 Token 即可直接在插件内一键创建工坊分支并上传首个配置包；上传后所有人打开此页即可直接下载。
+                    </div>
+                    ${
+                        !workshopState.publisherOpen
+                            ? `<button type="button" class="st-chatu8-para-btn primary" data-ws-action="toggle-publisher"><i class="fa-solid fa-cloud-arrow-up"></i><span>打开作者发布台上传首个配置包</span></button>`
+                            : ''
+                    }
+                </div>
+            `
+                        : filteredPacks.length === 0
+                            ? `<div class="st-chatu8-lite-card" style="text-align:center;padding:22px;"><span class="st-chatu8-lite-muted">没有找到匹配当前搜索词或标签的配置包</span></div>`
+                            : `<div class="st-chatu8-lite-ws-grid">${filteredPacks.map(renderPackCardHtml).join('')}</div>`
+            }
+        `;
+
+        // --- 顶部工具栏事件绑定 ---
+        bodyEl.querySelectorAll('[data-ws-action="refresh"]').forEach((btn) => {
+            btn.addEventListener('click', () => renderWorkshopTab({ forceRefresh: true }));
+        });
+
+        bodyEl.querySelectorAll('[data-ws-action="toggle-publisher"]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                workshopState.publisherOpen = !workshopState.publisherOpen;
+                renderWorkshopTab({ forceRefresh: false });
+            });
+        });
+
+        const searchEl = bodyEl.querySelector('[data-ws-field="search"]');
+        searchEl?.addEventListener('input', () => {
+            workshopState.searchQuery = searchEl.value;
+            const pos = searchEl.selectionStart || searchEl.value.length;
+            renderWorkshopTab({ forceRefresh: false }).then(() => {
+                const nextSearch = bodyEl.querySelector('[data-ws-field="search"]');
+                if (nextSearch) {
+                    nextSearch.focus();
+                    try {
+                        nextSearch.setSelectionRange(pos, pos);
+                    } catch {
+                        // ignore
+                    }
+                }
+            });
+        });
+
+        bodyEl.querySelector('[data-ws-field="route"]')?.addEventListener('change', async (e) => {
+            paraSettings.workshopRoute = e.target.value;
+            await saveAllSettings();
+            await renderWorkshopTab({ forceRefresh: true });
+        });
+
+        bodyEl.querySelector('[data-ws-action="apply-repo"]')?.addEventListener('click', async () => {
+            const nextRepo = bodyEl.querySelector('[data-ws-field="repo"]')?.value?.trim() || DEFAULT_WORKSHOP_REPO;
+            paraSettings.workshopRepo = nextRepo;
+            await saveAllSettings();
+            await renderWorkshopTab({ forceRefresh: true });
+        });
+
+        bodyEl.querySelector('[data-ws-action="reset-repo"]')?.addEventListener('click', async () => {
+            paraSettings.workshopRepo = DEFAULT_WORKSHOP_REPO;
+            await saveAllSettings();
+            await renderWorkshopTab({ forceRefresh: true });
+        });
+
+        bodyEl.querySelectorAll('[data-ws-tag]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                workshopState.activeTag = btn.dataset.wsTag || 'all';
+                renderWorkshopTab({ forceRefresh: false });
+            });
+        });
+
+        // --- 玩家卡片一键远程下载并应用 ---
+        bodyEl.querySelectorAll('[data-ws-open-dl]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                workshopState.confirmingDownloadId = btn.dataset.wsOpenDl || '';
+                renderWorkshopTab({ forceRefresh: false });
+            });
+        });
+
+        bodyEl.querySelectorAll('[data-ws-cancel-dl]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                workshopState.confirmingDownloadId = '';
+                renderWorkshopTab({ forceRefresh: false });
+            });
+        });
+
+        bodyEl.querySelectorAll('[data-ws-do-dl]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const pid = btn.dataset.wsDoDl;
+                const pack = workshopState.packs.find((p) => p.id === pid);
+                if (!pack) return;
+
+                const chatu8Target = getChatu8Settings();
+                if (!chatu8Target) {
+                    toastr.error('未检测到智绘姬配置容器，请先确认已启用 st-chatu8。', '安装失败');
+                    return;
+                }
+
+                const modeRadio = bodyEl.querySelector(`input[name="ws_merge_mode_${CSS.escape(pid)}"]:checked`);
+                const mergeMode = modeRadio?.value === 'replace' ? 'replace' : 'merge';
+                const progEl = bodyEl.querySelector(`[data-ws-prog="${CSS.escape(pid)}"]`);
+                const cancelBtn = bodyEl.querySelector(`[data-ws-cancel-dl="${CSS.escape(pid)}"]`);
+
+                btn.disabled = true;
+                if (cancelBtn) cancelBtn.disabled = true;
+                if (progEl) {
+                    progEl.style.display = 'block';
+                    progEl.textContent = '⏳ 正在连接云端拉取配置包...';
+                }
+
+                try {
+                    const downloadedBundle = await downloadWorkshopPackFull({
+                        packEntry: pack,
+                        repoSpecInput: repoSpecStr,
+                        routeMode,
+                        onProgress: ({ label }) => {
+                            if (progEl) progEl.textContent = `⬇️ ${label}`;
+                            btn.textContent = label;
+                        },
+                    });
+
+                    const cleanIncoming = JSON.parse(JSON.stringify(downloadedBundle.chatu8Settings || {}));
+                    delete cleanIncoming.configImageStorage;
+                    delete cleanIncoming.jiuguanStorage;
+                    delete cleanIncoming.logState;
+
+                    if (
+                        mergeMode === 'replace' &&
+                        chatu8Target.configImageStorage &&
+                        typeof chatu8Target.configImageStorage === 'object'
+                    ) {
+                        for (const k of Object.keys(chatu8Target.configImageStorage)) {
+                            if (k.startsWith('cfgimg_')) {
+                                delete chatu8Target.configImageStorage[k];
+                            }
+                        }
+                    }
+
+                    mergeImportedChatu8Config(chatu8Target, cleanIncoming, { mergeMode });
+                    normalizeChatu8PresetPhotoFields(chatu8Target, { pruneToActiveOnly: false });
+                    chatu8Target.mode = 'novelai';
+
+                    const imagesMap = downloadedBundle.configImages || {};
+                    const imgTotal = Object.keys(imagesMap).length;
+                    let restoredCount = 0;
+                    if (imgTotal > 0) {
+                        restoredCount = await restoreChatu8ConfigImages(imagesMap, chatu8Target, {
+                            onProgress: (done, total) => {
+                                const txt = `正在写入预览图 (${done} / ${total})...`;
+                                if (progEl) progEl.textContent = `🖼️ ${txt}`;
+                                btn.textContent = txt;
+                            },
+                        });
+                    }
+
+                    if (
+                        downloadedBundle.paragraphDrawSettings &&
+                        typeof downloadedBundle.paragraphDrawSettings === 'object'
+                    ) {
+                        for (const [k, v] of Object.entries(downloadedBundle.paragraphDrawSettings)) {
+                            if (
+                                v !== undefined &&
+                                k !== 'installedWorkshopPacks' &&
+                                k !== 'workshopRepo' &&
+                                k !== 'workshopRoute'
+                            ) {
+                                paraSettings[k] = v;
+                            }
+                        }
+                    }
+
+                    if (!paraSettings.installedWorkshopPacks || typeof paraSettings.installedWorkshopPacks !== 'object') {
+                        paraSettings.installedWorkshopPacks = {};
+                    }
+                    paraSettings.installedWorkshopPacks[pid] = {
+                        version: pack.version || '1.0.0',
+                        updatedAt: pack.updatedAt || '',
+                        installedAt: new Date().toISOString(),
+                        title: pack.title || pid,
+                    };
+
+                    if (progEl) progEl.textContent = '💾 正在保存配置到酒馆...';
+                    btn.textContent = '正在保存配置...';
+                    await Promise.race([
+                        saveAllSettings(true),
+                        delay(10000).then(() => saveAllSettings(false)),
+                    ]);
+
+                    toastr.success(
+                        `已成功安装「${pack.title}」${restoredCount > 0 ? `（含 ${restoredCount} 张预览立绘）` : ''}，即将自动刷新生效！`,
+                        '🎉 工坊配置包安装完成',
+                    );
+                    setTimeout(() => location.reload(), 900);
+                } catch (err) {
+                    console.error('[st-chatu8-lite] 下载安装工坊配置包失败:', err);
+                    toastr.error(err?.message || String(err), '下载或安装失败');
+                    if (progEl) progEl.textContent = `❌ 失败：${err?.message || String(err)}`;
+                    btn.disabled = false;
+                    if (cancelBtn) cancelBtn.disabled = false;
+                    btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-down"></i><span>重试下载并应用</span>';
+                }
+            });
+        });
+
+        // --- 作者发布管理台交互 ---
+        if (!workshopState.publisherOpen) return;
+
+        const tokenInputEl = bodyEl.querySelector('[data-ws-pub="token"]');
+        tokenInputEl?.addEventListener('change', () => {
+            try {
+                const v = tokenInputEl.value.trim();
+                if (v) localStorage.setItem(WORKSHOP_GH_TOKEN_STORAGE_KEY, v);
+                else localStorage.removeItem(WORKSHOP_GH_TOKEN_STORAGE_KEY);
+            } catch {
+                // ignore
+            }
+        });
+
+        bodyEl.querySelector('[data-ws-action="toggle-gh-token"]')?.addEventListener('click', (e) => {
+            if (!tokenInputEl) return;
+            tokenInputEl.type = tokenInputEl.type === 'password' ? 'text' : 'password';
+            e.currentTarget.textContent = tokenInputEl.type === 'password' ? '显示' : '隐藏';
+        });
+
+        bodyEl.querySelector('[data-ws-action="verify-gh-token"]')?.addEventListener('click', async (e) => {
+            const vBtn = e.currentTarget;
+            const pat = tokenInputEl?.value?.trim() || '';
+            const orig = vBtn.textContent;
+            vBtn.disabled = true;
+            vBtn.textContent = '验证中...';
+            try {
+                if (pat) localStorage.setItem(WORKSHOP_GH_TOKEN_STORAGE_KEY, pat);
+                const info = await verifyGithubWorkshopToken({ repoSlug: repoSpecStr, token: pat });
+                toastr.success(`已成功连接仓库 ${info.fullName}（具备写入发布权限）！`, '✅ Token 验证通过');
+            } catch (err) {
+                toastr.error(err?.message || String(err), 'Token 验证失败');
+            } finally {
+                vBtn.disabled = false;
+                vBtn.textContent = orig;
+            }
+        });
+
+        bodyEl.querySelector('[data-ws-pub="edit-target"]')?.addEventListener('change', (e) => {
+            workshopState.editingPackId = e.target.value || '';
+            workshopState.customCoverDataUrl = '';
+            renderWorkshopTab({ forceRefresh: false });
+        });
+
+        bodyEl.querySelectorAll('[data-ws-edit-pack]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                workshopState.editingPackId = btn.dataset.wsEditPack || '';
+                workshopState.customCoverDataUrl = '';
+                renderWorkshopTab({ forceRefresh: false });
+            });
+        });
+
+        const refreshCoverThumbDom = (src) => {
+            const box = bodyEl.querySelector('[data-role="ws-pub-cover-preview"]');
+            if (!box) return;
+            box.innerHTML = src ? `<img src="${escapeHtml(src)}" alt="封面预览" />` : '<span>暂无封面</span>';
+        };
+
+        bodyEl.querySelector('[data-ws-pub="cover-from-char"]')?.addEventListener('change', async (e) => {
+            const imgId = e.target.value;
+            if (!imgId) return;
+            const map = await exportChatu8ConfigImages([imgId], getChatu8Settings());
+            if (map[imgId]) {
+                const thumb = await compressImageDataUrlForShare(map[imgId], { maxSide: 400, quality: 0.76 });
+                workshopState.customCoverDataUrl = thumb;
+                refreshCoverThumbDom(thumb);
+            }
+        });
+
+        const coverFileInput = bodyEl.querySelector('[data-role="ws-cover-file-input"]');
+        bodyEl.querySelector('[data-ws-action="upload-cover"]')?.addEventListener('click', () => {
+            if (coverFileInput) {
+                coverFileInput.value = '';
+                coverFileInput.click();
+            }
+        });
+        coverFileInput?.addEventListener('change', async () => {
+            const file = coverFileInput.files?.[0];
+            if (!file) return;
+            const rawUrl = await rawBinaryToDataUrl(file, file.type || 'image/png');
+            if (rawUrl) {
+                const thumb = await compressImageDataUrlForShare(rawUrl, { maxSide: 400, quality: 0.76 });
+                workshopState.customCoverDataUrl = thumb;
+                refreshCoverThumbDom(thumb);
+            }
+        });
+
+        bodyEl.querySelector('[data-ws-action="clear-cover"]')?.addEventListener('click', () => {
+            workshopState.customCoverDataUrl = '';
+            if (editingPack) editingPack.coverDataUrl = '';
+            refreshCoverThumbDom('');
+        });
+
+        bodyEl.querySelector('[data-ws-action="do-publish"]')?.addEventListener('click', async (e) => {
+            const pubBtn = e.currentTarget;
+            const statusBox = bodyEl.querySelector('[data-role="ws-pub-status"]');
+            const pat = tokenInputEl?.value?.trim() || '';
+            const title = bodyEl.querySelector('[data-ws-pub="title"]')?.value?.trim() || '';
+            const customId = bodyEl.querySelector('[data-ws-pub="id"]')?.value?.trim() || '';
+            const version = bodyEl.querySelector('[data-ws-pub="version"]')?.value?.trim() || '1.0.0';
+            const author = bodyEl.querySelector('[data-ws-pub="author"]')?.value?.trim() || '';
+            const tags = bodyEl.querySelector('[data-ws-pub="tags"]')?.value?.trim() || '';
+            const charFilter = bodyEl.querySelector('[data-ws-pub="char-filter"]')?.value?.trim() || '';
+            const description = bodyEl.querySelector('[data-ws-pub="desc"]')?.value?.trim() || '';
+
+            if (!pat) {
+                toastr.warning('请先填写你的 GitHub Personal Access Token', '缺少 Token');
+                tokenInputEl?.focus();
+                return;
+            }
+            if (!title) {
+                toastr.warning('请填写配置包标题', '缺少标题');
+                bodyEl.querySelector('[data-ws-pub="title"]')?.focus();
+                return;
+            }
+
+            try {
+                localStorage.setItem(WORKSHOP_GH_TOKEN_STORAGE_KEY, pat);
+            } catch {
+                // ignore
+            }
+
+            const rawChatu8 = getChatu8Settings();
+            if (!rawChatu8) {
+                toastr.error('未读取到智绘姬配置数据', '发布失败');
+                return;
+            }
+
+            const includeModules = {
+                nai: Boolean(bodyEl.querySelector('[data-ws-mod="nai"]')?.checked),
+                character: Boolean(bodyEl.querySelector('[data-ws-mod="character"]')?.checked),
+                llm: Boolean(bodyEl.querySelector('[data-ws-mod="llm"]')?.checked),
+                regex: Boolean(bodyEl.querySelector('[data-ws-mod="regex"]')?.checked),
+                para: Boolean(bodyEl.querySelector('[data-ws-mod="para"]')?.checked),
+            };
+            const scrubUrls = Boolean(bodyEl.querySelector('[data-ws-opt="scrubUrls"]')?.checked);
+            const imgMode = bodyEl.querySelector('[data-ws-opt="imgMode"]')?.value || 'compressed';
+
+            const origHtml = pubBtn.innerHTML;
+            pubBtn.disabled = true;
+            const showProg = (msg) => {
+                pubBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${escapeHtml(msg)}</span>`;
+                if (statusBox) {
+                    statusBox.style.display = 'block';
+                    statusBox.textContent = `⏳ ${msg}`;
+                }
+            };
+
+            try {
+                showProg('正在执行四层密钥脱敏...');
+                const liveSecrets = await collectLiveSecretsFromBackend();
+                liveSecrets.push(pat);
+                const { sanitized } = sanitizeChatu8ConfigForShare(rawChatu8, {
+                    liveSecrets,
+                    scrubCustomUrls: scrubUrls,
+                    stripHeavyMedia: imgMode === 'none',
+                    includeModules,
+                });
+
+                if (charFilter) {
+                    filterSanitizedConfigByCharacterKeywords(sanitized, charFilter);
+                }
+
+                let configImages = {};
+                if (imgMode !== 'none') {
+                    const refIds = collectReferencedConfigImageIds(sanitized, {
+                        activeOnly: true,
+                        mutatePrune: true,
+                    });
+                    if (refIds.size > 0) {
+                        let done = 0;
+                        const total = refIds.size;
+                        configImages = await exportChatu8ConfigImages(refIds, rawChatu8, {
+                            transformEach: async (dataUrl) => {
+                                done++;
+                                if (done === 1 || done % 10 === 0 || done === total) {
+                                    showProg(`正在提取与压缩预览图 (${done} / ${total})...`);
+                                    await delay(0);
+                                }
+                                return imgMode === 'compressed'
+                                    ? await compressImageDataUrlForShare(dataUrl, { maxSide: 600, quality: 0.78 })
+                                    : dataUrl;
+                            },
+                        });
+                    }
+                } else {
+                    normalizeChatu8PresetPhotoFields(sanitized, { pruneToActiveOnly: false });
+                }
+
+                // 若作者未手选封面，自动取第一张角色预览图压缩做卡片封面
+                let finalCover = activeCoverPreview;
+                if (!finalCover) {
+                    const firstImgData = Object.values(configImages)[0];
+                    if (firstImgData) {
+                        finalCover = await compressImageDataUrlForShare(firstImgData, {
+                            maxSide: 380,
+                            quality: 0.74,
+                        });
+                    }
+                }
+
+                const paraPayload = includeModules.para
+                    ? JSON.parse(JSON.stringify(getParaSettings() || {}))
+                    : null;
+                if (paraPayload) {
+                    delete paraPayload.installedWorkshopPacks;
+                }
+
+                const pubRes = await publishPackToGithubWorkshop({
+                    repoSlug: repoSpecStr,
+                    branch: parseWorkshopRepoSpec(repoSpecStr).branch || DEFAULT_WORKSHOP_BRANCH,
+                    token: pat,
+                    packMetaInput: {
+                        id: customId || title,
+                        title,
+                        version,
+                        author,
+                        description,
+                        tags,
+                        coverDataUrl: finalCover,
+                    },
+                    sanitizedChatu8: sanitized,
+                    configImages,
+                    paragraphDrawSettings: paraPayload,
+                    onProgress: showProg,
+                });
+
+                workshopState.packs = pubRes.packs;
+                workshopState.notInitializedYet = false;
+                workshopState.editingPackId = '';
+                workshopState.customCoverDataUrl = '';
+
+                toastr.success(
+                    `「${pubRes.packEntry.title} (v${pubRes.packEntry.version})」已成功上架云端工坊！别人打开工坊即可一键下载。`,
+                    '🎉 发布成功',
+                    { timeOut: 6500 },
+                );
+                await renderWorkshopTab({ forceRefresh: false });
+            } catch (err) {
+                console.error('[st-chatu8-lite] 发布配置包到 GitHub 工坊失败:', err);
+                toastr.error(err?.message || String(err), '发布失败');
+                if (statusBox) {
+                    statusBox.style.display = 'block';
+                    statusBox.textContent = `❌ 发布失败：${err?.message || String(err)}`;
+                }
+                pubBtn.disabled = false;
+                pubBtn.innerHTML = origHtml;
+            }
+        });
+
+        bodyEl.querySelectorAll('[data-ws-del-pack]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const pid = btn.dataset.wsDelPack;
+                const target = workshopState.packs.find((p) => p.id === pid);
+                const pat = tokenInputEl?.value?.trim() || '';
+                if (!pat) {
+                    toastr.warning('请先在上方填写 GitHub Token 再执行下架删除', '缺少 Token');
+                    tokenInputEl?.focus();
+                    return;
+                }
+                if (!window.confirm(`确定要从云端工坊永久下架并删除「${target?.title || pid}」吗？`)) {
+                    return;
+                }
+                btn.disabled = true;
+                btn.textContent = '删除中...';
+                try {
+                    const res = await deletePackFromGithubWorkshop({
+                        repoSlug: repoSpecStr,
+                        branch: parseWorkshopRepoSpec(repoSpecStr).branch || DEFAULT_WORKSHOP_BRANCH,
+                        token: pat,
+                        packId: pid,
+                    });
+                    workshopState.packs = res.packs;
+                    if (workshopState.editingPackId === pid) {
+                        workshopState.editingPackId = '';
+                    }
+                    toastr.success(`已从云端工坊下架「${target?.title || pid}」`, '🗑️ 已下架');
+                    await renderWorkshopTab({ forceRefresh: false });
+                } catch (err) {
+                    toastr.error(err?.message || String(err), '下架失败');
+                    btn.disabled = false;
+                    btn.textContent = '🗑️ 下架删除';
+                }
+            });
+        });
+    }
+
     async function renderActiveTab() {
         stopCharLiveSync();
         if (currentTab !== 'cache') {
@@ -6352,6 +8087,8 @@ export function openChatu8LiteHub({
         try {
             if (currentTab === 'quickstart') {
                 await renderQuickstartTab();
+            } else if (currentTab === 'workshop') {
+                await renderWorkshopTab();
             } else if (currentTab === 'nai') {
                 await renderNaiTab();
             } else if (currentTab === 'character') {
