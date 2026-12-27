@@ -23,15 +23,15 @@ import {
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
-} from './core.js?v=1.4.1';
+} from './core.js?v=1.4.3';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.1';
+} from './lite-hub.js?v=1.4.3';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.1';
+const PLUGIN_VERSION = '1.4.3';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -119,9 +119,28 @@ async function saveAllSettings(immediate = false) {
     saveSettingsDebounced();
 }
 
+const HIDDEN_NON_NAI_BACKEND_TABS = new Set([
+    'sd',
+    'comfyui',
+    'comfyui_video',
+    'runninghub',
+    'runninghub_video',
+    'video_assets',
+    'video_asset_gen',
+    'banana',
+]);
+
 function applyNavFilterClass() {
     const s = getSettings();
-    document.body.classList.toggle('st-chatu8-lite-nav-filter', Boolean(s.hideComplexChatu8Tabs));
+    const shouldHide = Boolean(s.hideComplexChatu8Tabs);
+    document.body.classList.toggle('st-chatu8-lite-nav-filter', shouldHide);
+    if (shouldHide) {
+        const activeLink = document.querySelector('#ch-settings-modal .st-chatu8-nav .st-chatu8-nav-link.active');
+        const activeTab = activeLink?.getAttribute('data-tab') || '';
+        if (activeTab && HIDDEN_NON_NAI_BACKEND_TABS.has(activeTab)) {
+            document.querySelector('#ch-settings-modal .st-chatu8-nav [data-tab="novelai"]')?.click();
+        }
+    }
 }
 
 let lastActiveLiteTab = 'quickstart';

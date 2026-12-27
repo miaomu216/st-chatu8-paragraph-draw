@@ -536,7 +536,7 @@ function attachDirtyTracking(container, bindAttrName) {
  */
 export function flushBoundInputsToBackend(container, bindAttrName, skipIds = new Set(), allowedIds = null) {
     container.querySelectorAll(`[${bindAttrName}]`).forEach((el) => {
-        if (el.dataset.userDirty !== '1') return;
+        if (el.disabled || el.dataset.userDirty !== '1') return;
         const id = el.getAttribute(bindAttrName);
         if (!id || skipIds.has(id)) return;
         if (allowedIds && !allowedIds.has(id)) return;
@@ -1682,7 +1682,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.1',
+    pluginVersion = '1.4.3',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2539,7 +2539,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.1',
+    pluginVersion = '1.4.3',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2733,19 +2733,22 @@ export function openChatu8LiteHub({
         let scriptOn = true;
         let modeVal = '';
         let modelVal = '';
+        let effortVal = 'high';
         await withChatu8BackendTab('main', () => {
             scriptOn = Boolean(readInput('scriptEnabled', true));
             modeVal = String(readInput('mode', ''));
         });
         await withChatu8BackendTab('novelai', () => {
             modelVal = String(readInput('novelaimode', ''));
+            effortVal = String(readInput('novelai_v5_effort', chatu8.novelai_v5_effort || 'high'));
         });
         if (!scriptOn) {
             statusEl.textContent = '⚪ 智绘姬总开关已关闭（可在「正则与触发」页顶部开启）';
         } else {
             const isNai = modeVal === 'novelai';
+            const effortSuffix = modelVal === 'nai-diffusion-5-full' && effortVal === 'medium' ? ' (省流·14步)' : '';
             statusEl.textContent = isNai
-                ? `🟢 当前渠道：NovelAI${modelVal ? ` · ${modelVal}` : ''}`
+                ? `🟢 当前渠道：NovelAI${modelVal ? ` · ${modelVal}${effortSuffix}` : ''}`
                 : `🟠 当前渠道为「${modeVal || '未知'}」（可在下方一键切回 NovelAI）`;
         }
         // 若当前停留在角色页或 NAI 页，确保后台停留在对应子页签以维持实时监听
@@ -3485,6 +3488,7 @@ export function openChatu8LiteHub({
             stylePreset: readSelect('yusheid_novelai'),
             autoLoadPresetParams: readInput('presetParamsAutoLoad_novelai', false),
             model: readSelect('novelaimode'),
+            v5Effort: readInput('novelai_v5_effort', ''),
             sampler: readSelect('novelai_sampler'),
             schedule: readSelect('Schedule'),
             v5Schedule: readSelect('novelai_v5_schedule'),
@@ -3542,8 +3546,14 @@ export function openChatu8LiteHub({
             snap.apiKey = String(chatu8Mem.novelaiApi);
         }
 
-        const isV5 = String(snap.model.value || '').includes('5');
-        const isV3 = String(snap.model.value || '').includes('3');
+        const modelValStr = String(snap.model.value || '');
+        const isV5 = modelValStr.includes('5');
+        const isV5Full = modelValStr === 'nai-diffusion-5-full';
+        const isV3 = modelValStr.includes('3');
+        const v5Effort = isV5Full && String(snap.v5Effort || chatu8Mem.novelai_v5_effort || 'high') === 'medium'
+            ? 'medium'
+            : 'high';
+        const isV5MediumLocked = isV5Full && v5Effort === 'medium';
 
         bodyEl.innerHTML = `
             ${currentMode !== 'novelai' ? `
@@ -3639,6 +3649,22 @@ export function openChatu8LiteHub({
                         </select>
                     </div>
 
+                    ${isV5Full ? `
+                        <div class="st-chatu8-lite-field full-span">
+                            <label>V5 质量与算力档位（省流档调用官方 14 步蒸馏模型，省约 42% V5 额度）</label>
+                            <div class="st-chatu8-lite-effort-group" role="group" aria-label="V5 质量与算力档位">
+                                <button type="button" class="st-chatu8-lite-effort-btn is-high ${v5Effort === 'high' ? 'active' : ''}" data-v5-effort="high">
+                                    <i class="fa-solid fa-gem"></i>
+                                    <span>High (高质量·23步)</span>
+                                </button>
+                                <button type="button" class="st-chatu8-lite-effort-btn is-medium ${v5Effort === 'medium' ? 'active' : ''}" data-v5-effort="medium">
+                                    <i class="fa-solid fa-bolt"></i>
+                                    <span>Medium (省流·14步)</span>
+                                </button>
+                            </div>
+                        </div>
+                    ` : ''}
+
                     <div class="st-chatu8-lite-field full-span">
                         <label>常用免点数标准尺寸快捷选择（宽 × 高）</label>
                         <div class="st-chatu8-lite-size-chips">
@@ -3652,22 +3678,33 @@ export function openChatu8LiteHub({
                     </div>
 
                     <div class="st-chatu8-lite-field">
-                        <label>步数（Steps，推荐 23~28）</label>
-                        <input type="number" class="st-chatu8-lite-input" data-nai-bind="novelai_steps" value="${escapeHtml(snap.steps)}" min="1" max="50" />
+                        <label>${isV5MediumLocked ? '步数（省流档已锁定 14 步）' : '步数（Steps，推荐 23~28）'}</label>
+                        <input type="number" class="st-chatu8-lite-input" data-nai-bind="novelai_steps" value="${escapeHtml(isV5MediumLocked ? '14' : snap.steps)}" min="1" max="50" ${isV5MediumLocked ? 'disabled title="Medium（省流）档位已锁定为 14 步"' : ''} />
                     </div>
 
                     <div class="st-chatu8-lite-field">
                         <label>引导系数（CFG Scale） / Rescale</label>
                         <div class="st-chatu8-lite-secret-row">
                             <input type="number" class="st-chatu8-lite-input" data-nai-bind="nai3Scale" value="${escapeHtml(snap.scale)}" step="0.1" min="1" max="15" title="Prompt Guidance (Scale)" />
-                            <input type="number" class="st-chatu8-lite-input" data-nai-bind="cfg_rescale" value="${escapeHtml(snap.cfgRescale)}" step="0.05" min="0" max="1" title="CFG Rescale" />
+                            <input type="number" class="st-chatu8-lite-input" data-nai-bind="cfg_rescale" value="${escapeHtml(snap.cfgRescale)}" step="0.05" min="0" max="1" title="${isV5MediumLocked ? 'Medium（省流）档位不支持 CFG Rescale' : 'CFG Rescale'}" ${isV5MediumLocked ? 'disabled' : ''} />
                         </div>
                     </div>
 
                     <div class="st-chatu8-lite-field">
-                        <label>采样器（Sampler）</label>
-                        <select class="st-chatu8-lite-select" data-nai-bind="novelai_sampler">
-                            ${renderOptionsHtml(snap.sampler, 'k_euler_ancestral')}
+                        <label>${isV5MediumLocked ? '采样器（省流档已锁定 Euler Ancestral）' : '采样器（Sampler）'}</label>
+                        <select class="st-chatu8-lite-select" data-nai-bind="novelai_sampler" ${isV5MediumLocked ? 'disabled title="Medium（省流）档位已锁定 Euler Ancestral 采样器"' : ''}>
+                            ${renderOptionsHtml(
+                                isV5MediumLocked && Array.isArray(snap.sampler?.options) && snap.sampler.options.length > 0
+                                    ? {
+                                        value: 'k_euler_ancestral',
+                                        options: snap.sampler.options.map((opt) => ({
+                                            ...opt,
+                                            selected: opt.value === 'k_euler_ancestral',
+                                        })),
+                                    }
+                                    : snap.sampler,
+                                'k_euler_ancestral'
+                            )}
                         </select>
                     </div>
 
@@ -3776,6 +3813,41 @@ export function openChatu8LiteHub({
             await refreshFooterStatus();
         });
 
+        bodyEl.querySelectorAll('[data-v5-effort]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const nextEffort = btn.dataset.v5Effort === 'medium' ? 'medium' : 'high';
+                if (nextEffort === v5Effort) return;
+                await withChatu8BackendTab('novelai', async () => {
+                    const nativeBtn = document.getElementById(
+                        nextEffort === 'medium' ? 'st_chatu8_effort_medium' : 'st_chatu8_effort_high'
+                    );
+                    if (nativeBtn) {
+                        nativeBtn.click();
+                    } else {
+                        writeInput('novelai_v5_effort', nextEffort);
+                        if (nextEffort === 'medium') {
+                            writeInput('novelai_steps', '14');
+                            writeInput('novelai_sampler', 'k_euler_ancestral');
+                        } else if (String(readInput('novelai_steps', '')) === '14') {
+                            writeInput('novelai_steps', '23');
+                        }
+                    }
+                    const mem = getChatu8Settings();
+                    if (mem && typeof mem === 'object') {
+                        mem.novelai_v5_effort = nextEffort;
+                        if (nextEffort === 'medium') {
+                            mem.novelai_steps = 14;
+                            mem.novelai_sampler = 'k_euler_ancestral';
+                        }
+                    }
+                    await delay(60);
+                });
+                await saveAllSettings();
+                await renderNaiTab();
+                await refreshFooterStatus();
+            });
+        });
+
         bodyEl.querySelectorAll('[data-size-preset]').forEach((btn) => {
             btn.addEventListener('click', async () => {
                 const [w, h] = btn.dataset.sizePreset.split('x');
@@ -3877,6 +3949,17 @@ export function openChatu8LiteHub({
                     } else if (liteQuotaBtn.innerHTML !== defaultHtml) {
                         liteQuotaBtn.innerHTML = defaultHtml;
                     }
+                }
+
+                const backendEffortEl = document.getElementById('novelai_v5_effort');
+                const liteActiveEffortBtn = bodyEl.querySelector('.st-chatu8-lite-effort-btn.active');
+                if (
+                    backendEffortEl &&
+                    liteActiveEffortBtn &&
+                    (backendEffortEl.value || 'high') !== liteActiveEffortBtn.dataset.v5Effort
+                ) {
+                    renderNaiTab();
+                    return;
                 }
 
                 // 若通过「🖼️ 可视化」切换了画师串预设，或后台刚完成异步水合，实时同步到面板（不打断正在编辑的输入框）

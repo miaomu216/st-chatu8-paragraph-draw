@@ -19,7 +19,7 @@ body.st-chatu8-lite-bg-sync #ch-settings-modal {
     z-index: -1 !important;
 }
 
-/* 净化原版智绘姬左侧菜单：仅保留 主要设置 / NovelAI / LLM / 世界书 / 角色管理 / 主题 / 悬浮球 / 缓存 / 正则 / 关于 / 日志 */
+/* 净化原版智绘姬左侧菜单：仅隐藏非 NAI 生图/视频渠道，完整保留 主要设置 / NovelAI / LLM / 词库 / 资料库 / 角色管理 / 主题 / 悬浮球 / 图片缓存 / 正则 / 关于 / 日志 / 发送数据 */
 body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="sd"],
 body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="comfyui"],
 body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="comfyui_video"],
@@ -27,10 +27,7 @@ body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="runn
 body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="runninghub_video"],
 body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="video_assets"],
 body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="video_asset_gen"],
-body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="banana"],
-body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="vocabulary"],
-body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="knowledgeBase"],
-body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="send_data"] {
+body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="banana"] {
     display: none !important;
 }
 
@@ -964,6 +961,72 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
 .st-chatu8-lite-select:focus {
     outline: none;
     border-color: #8b5cf6;
+}
+
+.st-chatu8-lite-input:disabled,
+.st-chatu8-lite-select:disabled {
+    opacity: 0.56;
+    cursor: not-allowed;
+}
+
+/* NovelAI V5 Full 质量与算力档位双按钮切换 */
+.st-chatu8-lite-effort-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.st-chatu8-lite-effort-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 38px;
+    padding: 7px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(148, 163, 184, 0.38));
+    background: var(--SmartThemeChatTintColor, rgba(148, 163, 184, 0.14));
+    color: var(--SmartThemeBodyColor, inherit);
+    font-size: 13px;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.st-chatu8-lite-effort-btn:hover:not(.active) {
+    border-color: rgba(139, 92, 246, 0.55);
+}
+
+.st-chatu8-lite-effort-btn.is-high i {
+    color: #8b5cf6;
+}
+
+.st-chatu8-lite-effort-btn.is-medium i {
+    color: #f59e0b;
+}
+
+.st-chatu8-lite-effort-btn.is-high.active {
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    border-color: rgba(139, 92, 246, 0.75);
+    color: #fff;
+    box-shadow: 0 3px 10px rgba(99, 102, 241, 0.28);
+}
+
+.st-chatu8-lite-effort-btn.is-high.active i {
+    color: #fff;
+}
+
+.st-chatu8-lite-effort-btn.is-medium.active {
+    background: linear-gradient(135deg, #f59e0b, #ea580c);
+    border-color: rgba(245, 158, 11, 0.78);
+    color: #fff;
+    box-shadow: 0 3px 10px rgba(234, 88, 12, 0.28);
+}
+
+.st-chatu8-lite-effort-btn.is-medium.active i {
+    color: #fff;
 }
 
 .st-chatu8-lite-secret-row {
