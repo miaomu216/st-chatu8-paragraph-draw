@@ -25,15 +25,15 @@ import {
     resolveAnchorLine,
     rewriteLlmImageResponse,
     stripMarkupForCompare,
-} from './core.js?v=1.4.8';
+} from './core.js?v=1.4.9';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.8';
+} from './lite-hub.js?v=1.4.9';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.8';
+const PLUGIN_VERSION = '1.4.9';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -974,6 +974,8 @@ async function startParagraphDraw({
     mesTextEl,
     selectedText,
     explicitRawLine = '',
+    selectedGroups = null,
+    selectedParagraphItems = null,
     userDemand = '',
     keepExistingImages,
     useFullContext,
@@ -1008,13 +1010,61 @@ async function startParagraphDraw({
 
     const { profile: regexProfile } = getActiveChatu8RegexProfile();
 
-    const anchorLine = resolveAnchorLine({
-        selectedText: trimmedSelected,
-        rawMes,
-        preferOriginalLine,
-        explicitRawLine,
-        regexProfile,
-    });
+    const resolvedGroups = Array.isArray(selectedGroups) && selectedGroups.length > 0
+        ? selectedGroups.map((g, idx) => ({
+            label: g.label || `组${idx + 1}`,
+            combinedText: String(g.combinedText || '').trim(),
+            anchorLine: resolveAnchorLine({
+                selectedText: g.combinedText,
+                rawMes,
+                preferOriginalLine,
+                explicitRawLine: g.explicitRawLine || '',
+                regexProfile,
+            }),
+        }))
+        : null;
+
+    const resolvedParagraphItems = Array.isArray(selectedParagraphItems) && selectedParagraphItems.length > 0
+        ? selectedParagraphItems.map((p, idx) => ({
+            label: p.label || `段落${idx + 1}`,
+            displayText: String(p.displayText || '').trim(),
+            rawLine: String(p.rawLine || '').trim(),
+            anchorLine: resolveAnchorLine({
+                selectedText: p.displayText,
+                rawMes,
+                preferOriginalLine,
+                explicitRawLine: p.rawLine || '',
+                regexProfile,
+            }),
+        }))
+        : String(trimmedSelected)
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((lineText, idx) => ({
+                label: `段落${idx + 1}`,
+                displayText: lineText,
+                rawLine: '',
+                anchorLine: resolveAnchorLine({
+                    selectedText: lineText,
+                    rawMes,
+                    preferOriginalLine,
+                    explicitRawLine: '',
+                    regexProfile,
+                }),
+            }));
+
+    const anchorLine =
+        (resolvedGroups && resolvedGroups.length > 0
+            ? resolvedGroups[resolvedGroups.length - 1].anchorLine
+            : '') ||
+        resolveAnchorLine({
+            selectedText: trimmedSelected,
+            rawMes,
+            preferOriginalLine,
+            explicitRawLine,
+            regexProfile,
+        });
 
     const directive = buildParagraphDirective({
         selectedText: trimmedSelected,
@@ -1022,6 +1072,8 @@ async function startParagraphDraw({
         userDemand,
         template: settings.promptTemplate || DEFAULT_PROMPT_TEMPLATE,
         singleImageOnly: optSingleImage,
+        groups: resolvedGroups,
+        paragraphItems: resolvedParagraphItems,
     });
 
     const hadOpenBubble = Boolean(document.querySelector('.st-chatu8-click-trigger-overlay, .st-chatu8-click-trigger-bubble'));
@@ -1035,6 +1087,8 @@ async function startParagraphDraw({
         rawMes,
         selectedText: trimmedSelected,
         anchorLine,
+        resolvedGroups,
+        resolvedParagraphItems,
         directive,
         keepExistingImages: optKeepExisting,
         useFullContext: optFullContext,
@@ -1091,6 +1145,8 @@ async function startParagraphDraw({
                 anchorLine: job.anchorLine,
                 singleImageOnly: job.singleImageOnly,
                 lockAnchor: job.lockAnchor,
+                groups: job.resolvedGroups,
+                paragraphItems: job.resolvedParagraphItems,
             });
 
             if (job.keepExistingImages) {
@@ -1796,13 +1852,13 @@ function openInlineParagraphSelect({
                     <input type="checkbox" data-inline-opt="useFullContext" ${settings.useFullContext ? 'checked' : ''} />
                     <span>携带整楼语境</span>
                 </label>
-                <label class="st-chatu8-para-option">
+                <label class="st-chatu8-para-option" title="连在一起的段落合并生成 1 张单图并插在该组末尾；分多组则每组各生 1 张">
                     <input type="checkbox" data-inline-opt="singleImageOnly" ${settings.singleImageOnly ? 'checked' : ''} />
-                    <span>强制单图</span>
+                    <span>每组合生单图</span>
                 </label>
                 <label class="st-chatu8-para-option">
                     <input type="checkbox" data-inline-opt="lockAnchor" ${settings.lockAnchor ? 'checked' : ''} />
-                    <span>插在所选段尾</span>
+                    <span>锁定各组/段尾</span>
                 </label>
             </div>
         </div>
@@ -2165,6 +2221,21 @@ function openInlineParagraphSelect({
         if (act === 'submit') {
             const sorted = [...selectedIndices].sort((a, b) => a - b);
             if (!sorted.length) return;
+            const groupsMeta = groupContiguousIndices(sorted).map((g, gIdx) => {
+                const sliceIndices = [];
+                for (let i = g.start; i <= g.end; i++) sliceIndices.push(i);
+                const labelRange = g.start === g.end ? `L${g.start + 1}` : `L${g.start + 1}-L${g.end + 1}`;
+                return {
+                    label: `组${gIdx + 1} (${labelRange})`,
+                    combinedText: sliceIndices.map((idx) => units[idx].displayText).join('\n'),
+                    explicitRawLine: units[g.end].rawLine,
+                };
+            });
+            const paraItemsMeta = sorted.map((idx) => ({
+                label: `L${idx + 1}`,
+                displayText: units[idx].displayText,
+                rawLine: units[idx].rawLine,
+            }));
             const finalText = sorted.map((idx) => units[idx].displayText).join('\n');
             const explicitRawLine = units[sorted[sorted.length - 1]].rawLine;
             const extraDemand = (demandNode?.value || '').trim();
@@ -2180,6 +2251,8 @@ function openInlineParagraphSelect({
                 mesTextEl,
                 selectedText: finalText,
                 explicitRawLine,
+                selectedGroups: groupsMeta,
+                selectedParagraphItems: paraItemsMeta,
                 userDemand: extraDemand,
                 ...opts,
             });
@@ -2344,13 +2417,13 @@ function openParagraphModal({
                         <input type="checkbox" data-opt="useFullContext" ${settings.useFullContext ? 'checked' : ''} />
                         <span>携带完整楼层作语境参考</span>
                     </label>
-                    <label class="st-chatu8-para-option">
+                    <label class="st-chatu8-para-option" title="连在一起的段落合并生成 1 张单图；分多组则每组各生 1 张并插在各组末尾">
                         <input type="checkbox" data-opt="singleImageOnly" ${settings.singleImageOnly ? 'checked' : ''} />
-                        <span>强制单图（仅生成 1 张）</span>
+                        <span>每组合成单图（分多组则每组各 1 张）</span>
                     </label>
                     <label class="st-chatu8-para-option">
                         <input type="checkbox" data-opt="lockAnchor" ${settings.lockAnchor ? 'checked' : ''} />
-                        <span>精准插在所选段落末尾</span>
+                        <span>精准锁定插在各组/对应段末尾</span>
                     </label>
                 </div>
             </details>
@@ -2458,8 +2531,9 @@ function openParagraphModal({
             submitBtn.disabled = true;
         } else {
             const sorted = [...selectedIndices].sort((a, b) => a - b);
+            const groups = groupContiguousIndices(sorted);
             const totalChars = sorted.reduce((acc, idx) => acc + (paragraphs[idx]?.displayText.length || 0), 0);
-            statusEl.textContent = `已选 ${count} 个段落（共 ${totalChars} 字）`;
+            statusEl.textContent = `已选 ${count} 段 · ${groups.length} 组（共 ${totalChars} 字）`;
             submitBtn.disabled = false;
         }
     };
@@ -2800,12 +2874,29 @@ function openParagraphModal({
     submitBtn.addEventListener('click', () => {
         let finalText = '';
         let explicitRawLine = '';
+        let groupsMeta = null;
+        let paraItemsMeta = null;
 
         if (isCustomQuoteMode) {
             finalText = preselectedText.trim();
         } else {
             const sorted = [...selectedIndices].sort((a, b) => a - b);
             if (sorted.length === 0) return;
+            groupsMeta = groupContiguousIndices(sorted).map((g, gIdx) => {
+                const sliceIndices = [];
+                for (let i = g.start; i <= g.end; i++) sliceIndices.push(i);
+                const labelRange = g.start === g.end ? `L${g.start + 1}` : `L${g.start + 1}-L${g.end + 1}`;
+                return {
+                    label: `组${gIdx + 1} (${labelRange})`,
+                    combinedText: sliceIndices.map((idx) => paragraphs[idx].displayText).join('\n'),
+                    explicitRawLine: paragraphs[g.end].rawLine,
+                };
+            });
+            paraItemsMeta = sorted.map((idx) => ({
+                label: `L${idx + 1}`,
+                displayText: paragraphs[idx].displayText,
+                rawLine: paragraphs[idx].rawLine,
+            }));
             finalText = sorted.map((idx) => paragraphs[idx].displayText).join('\n');
             explicitRawLine = paragraphs[sorted[sorted.length - 1]].rawLine;
         }
@@ -2824,6 +2915,8 @@ function openParagraphModal({
             mesTextEl,
             selectedText: finalText,
             explicitRawLine,
+            selectedGroups: groupsMeta,
+            selectedParagraphItems: paraItemsMeta,
             userDemand: extraDemand,
             ...opts,
         });

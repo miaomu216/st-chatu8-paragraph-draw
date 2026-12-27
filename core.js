@@ -318,7 +318,12 @@ export function resolveAnchorLine({
 }
 
 /**
- * 构建发送给智绘姬 LLM 的段落聚焦需求文本
+ * 构建发送给智绘姬 LLM 的段落聚焦需求文本：
+ * - singleImageOnly = true（每组合成单图）：
+ *   * 若仅 1 组连续段落：合并生成 1 张单图，锚点锁定在该组最后一段末尾（兼容用户自定义模板）；
+ *   * 若选了 K 组不连续段落（如 组1: L3-L4, 组2: L7-L8）：每组连选段落各自合并生成 1 张单图（共 K 张），并分别定位在每一组的末尾！
+ * - singleImageOnly = false（自由多图）：
+ *   * 为选中的各段落分别提供各自的独立定位锚点，要求每张图插在对应段落末尾，绝不全堆在最后一段！
  */
 export function buildParagraphDirective({
     selectedText,
@@ -326,11 +331,83 @@ export function buildParagraphDirective({
     userDemand = '',
     template = DEFAULT_PROMPT_TEMPLATE,
     singleImageOnly = true,
+    groups = null,
+    paragraphItems = null,
 }) {
     const trimmedSelected = String(selectedText || '').trim();
     const trimmedAnchor = String(anchorLine || '').trim();
     const trimmedDemand = String(userDemand || '').trim();
     const demandBlock = trimmedDemand ? `【用户额外画面需求】${trimmedDemand}` : '';
+
+    const validGroups = Array.isArray(groups)
+        ? groups.filter((g) => g && String(g.combinedText || '').trim())
+        : [];
+    const validParas = Array.isArray(paragraphItems)
+        ? paragraphItems.filter((p) => p && String(p.displayText || '').trim())
+        : [];
+
+    // 情况 A：开启「每组合成单图」且选了 2 组及以上不相连段落 -> 每组各合成 1 张单图并插在各组末尾
+    if (singleImageOnly && validGroups.length >= 2) {
+        const groupBlocks = validGroups
+            .map((g, idx) => {
+                const gLabel = g.label || `组${idx + 1}`;
+                const gText = String(g.combinedText || '').trim();
+                const gAnchor = String(g.anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
+                return [
+                    `<target_group index="${idx + 1}" label="${gLabel}">`,
+                    gText,
+                    `【第 ${idx + 1} 张配图必填 regex 定位锚点】：${gAnchor}`,
+                    `</target_group>`,
+                ].join('\n');
+            })
+            .join('\n\n');
+
+        return [
+            `【分组指定段落生图模式 - 最高优先级指令】`,
+            `用户在本楼层中共选定了 ${validGroups.length} 组不相连的连续段落。请严格按顺序共生成 ${validGroups.length} 张配图（每一组内的连续段落合并提炼为 1 张单图，共 ${validGroups.length} 张；严禁把不同组合并成 1 张图，严禁为同一组拆出多张图，也严禁为未选中的其他段落生图）：`,
+            groupBlocks,
+            `【定位锚点硬性要求】第 1 至第 ${validGroups.length} 张配图输出中的 regex 定位文本，必须严格一一对应填写上方各组的【必填 regex 定位锚点】原文，使每张图精准插入在各自那一组段落的末尾！`,
+            demandBlock,
+        ]
+            .filter(Boolean)
+            .join('\n\n')
+            .trim();
+    }
+
+    // 情况 B：关闭「每组合成单图」（自由多图）且选中了 >= 2 个自然段 -> 每段提供各自独立锚点，严禁全部堆到最后一段
+    if (!singleImageOnly && validParas.length >= 2) {
+        const paraBlocks = validParas
+            .map((p, idx) => {
+                const pLabel = p.label || `段落${idx + 1}`;
+                const pText = String(p.displayText || '').trim();
+                const pAnchor = String(p.anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
+                return [
+                    `[${pLabel}]`,
+                    `正文：${pText}`,
+                    `该段专属 regex 定位锚点：${pAnchor}`,
+                ].join('\n');
+            })
+            .join('\n\n');
+
+        return [
+            `【指定段落多图模式 - 最高优先级指令】`,
+            `请仅围绕下方 <selected_paragraphs> 中用户选定的段落生成配图（可根据场景变化为其中每个关键段落各生成 1 张配图，其余未选中正文仅作人物外貌与背景参考，严禁为未选中段落生图）：`,
+            `<selected_paragraphs>`,
+            paraBlocks,
+            `</selected_paragraphs>`,
+            `【定位锚点硬性要求】每张配图中的 regex 定位文本，必须严格填写该张图所描绘的那个段落对应的【该段专属 regex 定位锚点】，使每张图分别插在各自对应段落的末尾，严禁把多张图的 regex 全部填成最后一段！`,
+            demandBlock,
+        ]
+            .filter(Boolean)
+            .join('\n\n')
+            .trim();
+    }
+
+    // 情况 C：仅 1 组连续段落合生 1 张单图（或仅选了 1 个单段） -> 兼容用户自定义模板
+    const effectiveAnchor =
+        (singleImageOnly && validGroups.length === 1 && validGroups[0].anchorLine)
+            ? String(validGroups[0].anchorLine).trim()
+            : trimmedAnchor;
 
     let tpl = String(template || DEFAULT_PROMPT_TEMPLATE);
     if (!singleImageOnly) {
@@ -339,7 +416,7 @@ export function buildParagraphDirective({
 
     return tpl
         .replaceAll('{{selected}}', trimmedSelected)
-        .replaceAll('{{anchor}}', trimmedAnchor)
+        .replaceAll('{{anchor}}', effectiveAnchor)
         .replaceAll('{{demand}}', demandBlock)
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -381,40 +458,251 @@ export function hasImageBlockInResponse(reply) {
     return typeof reply === 'string' && /<image\b[^>]*>[\s\S]*?<\/image>/i.test(reply);
 }
 
+function extractRegexTextFromImageInner(imageInner) {
+    if (!imageInner || typeof imageInner !== 'string') return '';
+    const xmlMatch = imageInner.match(/<regex>([\s\S]*?)<\/regex>/i);
+    if (xmlMatch && xmlMatch[1]) {
+        return xmlMatch[1].replace(/[\r\n]+/g, ' ').trim();
+    }
+    const lineMatch = imageInner.match(/(?:^|\n)\s*regex\s*[:：]([^\n]*)/i);
+    if (lineMatch && lineMatch[1]) {
+        return lineMatch[1].replace(/[\r\n]+/g, ' ').trim();
+    }
+    return '';
+}
+
+function applyAnchorToImageInner(imageInner, targetAnchor, isNewXml) {
+    const clean = String(targetAnchor || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!clean) return imageInner;
+
+    if (isNewXml) {
+        if (/<regex>[\s\S]*?<\/regex>/i.test(imageInner)) {
+            return imageInner.replace(/<regex>[\s\S]*?<\/regex>/i, `<regex>${clean}</regex>`);
+        }
+        return `\n<regex>${clean}</regex>\n${imageInner.trim()}\n`;
+    }
+
+    if (/(^|\n)\s*regex\s*[:：][^\n]*/i.test(imageInner)) {
+        return imageInner.replace(/(^|\n)(\s*)regex\s*[:：][^\n]*/i, `$1$2regex: ${clean}`);
+    }
+    return `\nregex: ${clean}\n${imageInner.trim()}\n`;
+}
+
+function findBestCandidateAnchorIndex(rawRegex, imageInner, candidates) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return -1;
+    let bestIdx = -1;
+    let bestScore = 0;
+
+    if (rawRegex) {
+        for (let i = 0; i < candidates.length; i++) {
+            const c = candidates[i];
+            const sAnchor = computeTextSimilarity(rawRegex, c.anchorLine || '');
+            const sRaw = computeTextSimilarity(rawRegex, c.rawLine || '');
+            const sDisp = computeTextSimilarity(rawRegex, c.displayText || c.combinedText || '');
+            let score = Math.max(sAnchor, sRaw, sDisp);
+            if (
+                score < 0.78 &&
+                rawRegex.length >= 5 &&
+                (String(c.anchorLine || '').includes(rawRegex) ||
+                    String(c.rawLine || '').includes(rawRegex) ||
+                    String(c.displayText || c.combinedText || '').includes(rawRegex))
+            ) {
+                score = 0.86;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0 && bestScore >= 0.36) {
+            return bestIdx;
+        }
+    }
+
+    // 若 LLM 漏写 regex，尝试用 <image> 内部中文标题/描述匹配对应段落
+    const plainInner = stripMarkupForCompare(imageInner);
+    if (plainInner) {
+        for (let i = 0; i < candidates.length; i++) {
+            const c = candidates[i];
+            const score = computeTextSimilarity(plainInner, c.displayText || c.combinedText || '');
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0 && bestScore >= 0.28) {
+            return bestIdx;
+        }
+    }
+
+    return -1;
+}
+
 /**
- * 改写 LLM 响应：强制单图 + 强制精准锚点
+ * 改写 LLM 响应：
+ * 1) singleImageOnly = true（每组合成单图）：
+ *    - 若传入 K 个连续段落组（groups）：最多保留 K 张图，且每张图的 regex 严格锁定在对应那一组最后一段的末尾！
+ *    - 若仅 1 组（或未传 groups）：严格保留 1 张图并锁定在 anchorLine 末尾。
+ * 2) singleImageOnly = false（自由多图）：
+ *    - 绝不用单一末尾锚点覆盖所有图！
+ *    - 将每张图的 regex 校准到它所匹配的那一段的专属末尾锚点；若 LLM 给多张图写了同一个重复锚点导致全部堆在末尾，自动按阅读顺序分配到各选中段落末尾！
  */
-export function rewriteLlmImageResponse(reply, { anchorLine = '', singleImageOnly = true, lockAnchor = true } = {}) {
+export function rewriteLlmImageResponse(
+    reply,
+    {
+        anchorLine = '',
+        singleImageOnly = true,
+        lockAnchor = true,
+        groups = null,
+        paragraphItems = null,
+    } = {},
+) {
     if (!reply || typeof reply !== 'string') return reply;
     if (!hasImageBlockInResponse(reply)) return reply;
 
-    const cleanAnchor = String(anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
-    const isNewXml = /<prompts>|<title_styled>/i.test(reply);
+    const cleanFallbackAnchor = String(anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
+    const isNewXml = /<prompts>|<title_styled>|<regex>/i.test(reply);
 
-    const rewriteSingleImageInner = (imageInner) => {
-        if (!lockAnchor || !cleanAnchor) return imageInner;
+    const validGroups = Array.isArray(groups)
+        ? groups.filter((g) => g && String(g.anchorLine || '').trim())
+        : [];
+    const validParas = Array.isArray(paragraphItems)
+        ? paragraphItems.filter((p) => p && String(p.anchorLine || '').trim())
+        : [];
 
-        if (isNewXml) {
-            if (/<regex>[\s\S]*?<\/regex>/i.test(imageInner)) {
-                return imageInner.replace(/<regex>[\s\S]*?<\/regex>/i, `<regex>${cleanAnchor}</regex>`);
+    const rewriteChunk = (chunk) => {
+        const matches = [...chunk.matchAll(/<image\b[^>]*>([\s\S]*?)<\/image>/gi)];
+        if (matches.length === 0) return chunk;
+
+        // 模式 1：每组合成单图
+        if (singleImageOnly) {
+            const maxImages = validGroups.length >= 1 ? validGroups.length : 1;
+            const keptCount = Math.min(matches.length, maxImages);
+
+            // 为保留的每张图确定所属分组锚点
+            const assignedGroupAnchors = new Array(keptCount).fill(cleanFallbackAnchor);
+            if (lockAnchor) {
+                if (validGroups.length <= 1) {
+                    const target = validGroups[0]?.anchorLine || cleanFallbackAnchor;
+                    assignedGroupAnchors.fill(target);
+                } else if (keptCount === validGroups.length) {
+                    // K 组恰好返回 K 张图：若各图自身 regex 明确且互不冲突地指向各组则尊重匹配，否则严格按组 1..K 一一对应各组末尾！
+                    const matchedGroupSet = new Set();
+                    const tentative = [];
+                    let conflict = false;
+                    for (let i = 0; i < keptCount; i++) {
+                        const rawRx = extractRegexTextFromImageInner(matches[i][1]);
+                        const gIdx = findBestCandidateAnchorIndex(rawRx, matches[i][1], validGroups);
+                        if (gIdx < 0 || matchedGroupSet.has(gIdx)) {
+                            conflict = true;
+                            break;
+                        }
+                        matchedGroupSet.add(gIdx);
+                        tentative.push(validGroups[gIdx].anchorLine);
+                    }
+                    for (let i = 0; i < keptCount; i++) {
+                        assignedGroupAnchors[i] = conflict ? validGroups[i].anchorLine : tentative[i];
+                    }
+                } else {
+                    // 返回图数少于组数（例如 2 组只返回了 1 张）：优先匹配其描绘的组，避免重名撞车
+                    const used = new Set();
+                    for (let i = 0; i < keptCount; i++) {
+                        const rawRx = extractRegexTextFromImageInner(matches[i][1]);
+                        let gIdx = findBestCandidateAnchorIndex(rawRx, matches[i][1], validGroups);
+                        if (gIdx < 0 || used.has(gIdx)) {
+                            gIdx = validGroups.findIndex((_, idx) => !used.has(idx));
+                        }
+                        if (gIdx >= 0) {
+                            used.add(gIdx);
+                            assignedGroupAnchors[i] = validGroups[gIdx].anchorLine;
+                        }
+                    }
+                }
             }
-            return `\n<regex>${cleanAnchor}</regex>\n${imageInner.trim()}\n`;
+
+            let idxCounter = 0;
+            return chunk.replace(/<image\b[^>]*>([\s\S]*?)<\/image>/gi, (_full, inner) => {
+                const cur = idxCounter++;
+                if (cur >= maxImages) return '';
+                const nextInner = lockAnchor
+                    ? applyAnchorToImageInner(inner, assignedGroupAnchors[cur], isNewXml)
+                    : inner;
+                return `<image>${nextInner}</image>`;
+            });
         }
 
-        if (/(^|\n)\s*regex\s*[:：][^\n]*/i.test(imageInner)) {
-            return imageInner.replace(/(^|\n)(\s*)regex\s*[:：][^\n]*/i, `$1$2regex: ${cleanAnchor}`);
+        // 模式 2：自由多图（singleImageOnly === false）
+        if (!lockAnchor) {
+            return chunk;
         }
-        return `\nregex: ${cleanAnchor}\n${imageInner.trim()}\n`;
-    };
 
-    let imageCount = 0;
-    const processChunk = (chunk) => {
-        return chunk.replace(/<image\b[^>]*>([\s\S]*?)<\/image>/gi, (fullMatch, inner) => {
-            imageCount++;
-            if (singleImageOnly && imageCount > 1) {
-                return '';
+        const candidatePool =
+            validParas.length >= 1
+                ? validParas
+                : validGroups.length >= 1
+                    ? validGroups
+                    : cleanFallbackAnchor
+                        ? [{ anchorLine: cleanFallbackAnchor, displayText: cleanFallbackAnchor }]
+                        : [];
+
+        if (candidatePool.length === 0) {
+            return chunk;
+        }
+
+        const totalImgs = matches.length;
+        const matchedIndices = matches.map((m) => {
+            const rawRx = extractRegexTextFromImageInner(m[1]);
+            return findBestCandidateAnchorIndex(rawRx, m[1], candidatePool);
+        });
+
+        // 检测是否发生了「多张图全部撞到同一个末尾锚点 / 未匹配」的堆叠情况
+        const uniqueValidHits = new Set(matchedIndices.filter((idx) => idx >= 0));
+        const allPiledOnSingleAnchor =
+            totalImgs > 1 && candidatePool.length > 1 && uniqueValidHits.size <= 1;
+
+        const finalAnchors = new Array(totalImgs).fill('');
+        if (allPiledOnSingleAnchor) {
+            // 按阅读顺序均匀映射回所选各段落末尾，彻底杜绝多张图全部堆叠在最后一段
+            for (let i = 0; i < totalImgs; i++) {
+                const mappedIdx =
+                    totalImgs === candidatePool.length
+                        ? i
+                        : Math.min(
+                            candidatePool.length - 1,
+                            Math.floor((i * candidatePool.length) / totalImgs),
+                        );
+                finalAnchors[i] = candidatePool[mappedIdx].anchorLine;
             }
-            const nextInner = rewriteSingleImageInner(inner);
+        } else {
+            const usedCounts = new Map();
+            for (let i = 0; i < totalImgs; i++) {
+                let pIdx = matchedIndices[i];
+                if (pIdx < 0) {
+                    pIdx = Math.min(
+                        candidatePool.length - 1,
+                        Math.floor((i * candidatePool.length) / totalImgs),
+                    );
+                } else if ((usedCounts.get(pIdx) || 0) >= 1 && candidatePool.length >= totalImgs) {
+                    // 若前面某张图已占用该段且存在空闲选中段落，顺延到下一个未占用选中段落防止两图叠罗汉
+                    let nextFree = -1;
+                    for (let step = 1; step < candidatePool.length; step++) {
+                        const probe = (pIdx + step) % candidatePool.length;
+                        if (!usedCounts.has(probe)) {
+                            nextFree = probe;
+                            break;
+                        }
+                    }
+                    if (nextFree >= 0) pIdx = nextFree;
+                }
+                usedCounts.set(pIdx, (usedCounts.get(pIdx) || 0) + 1);
+                finalAnchors[i] = candidatePool[pIdx].anchorLine;
+            }
+        }
+
+        let imgIdx = 0;
+        return chunk.replace(/<image\b[^>]*>([\s\S]*?)<\/image>/gi, (_full, inner) => {
+            const targetAnchor = finalAnchors[imgIdx++];
+            const nextInner = targetAnchor ? applyAnchorToImageInner(inner, targetAnchor, isNewXml) : inner;
             return `<image>${nextInner}</image>`;
         });
     };
@@ -424,9 +712,9 @@ export function rewriteLlmImageResponse(reply, { anchorLine = '', singleImageOnl
         const last = containerMatches[containerMatches.length - 1];
         const startIdx = last.index;
         const endIdx = startIdx + last[0].length;
-        const rewrittenInner = processChunk(last[1]);
+        const rewrittenInner = rewriteChunk(last[1]);
         return `${reply.slice(0, startIdx)}<images>${rewrittenInner}</images>${reply.slice(endIdx)}`;
     }
 
-    return processChunk(reply);
+    return rewriteChunk(reply);
 }
