@@ -836,9 +836,9 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
     width: 100%;
     box-sizing: border-box;
     border-radius: 8px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
-    background: rgba(0, 0, 0, 0.24);
-    color: inherit;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(148, 163, 184, 0.34));
+    background-color: var(--SmartThemeChatTintColor, rgba(0, 0, 0, 0.24));
+    color: var(--SmartThemeBodyColor, inherit);
     padding: 7px 10px;
     font-size: 13px;
     font-family: inherit;
@@ -846,8 +846,32 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
 }
 
 .st-chatu8-lite-select option {
-    background: #1c1e26;
-    color: #e5e7eb;
+    background-color: var(--SmartThemeBlurTintColor, #1c1e26);
+    color: var(--SmartThemeBodyColor, #e5e7eb);
+}
+
+.st-chatu8-lite-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.st-chatu8-lite-link-btn {
+    border: none;
+    background: transparent;
+    color: #7c3aed;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 0 2px;
+    cursor: pointer;
+    opacity: 0.9;
+    white-space: nowrap;
+}
+
+.st-chatu8-lite-link-btn:hover {
+    opacity: 1;
+    text-decoration: underline;
 }
 
 .st-chatu8-lite-input:focus,

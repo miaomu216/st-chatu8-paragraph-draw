@@ -1290,7 +1290,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.2.8',
+    pluginVersion = '1.2.9',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -1924,10 +1924,218 @@ function formatExportFileStamp(ts) {
 // UI 主体：智绘姬·NAI 极简工作台弹窗
 // ============================================================================
 
+// ============================================================================
+// 智能拉取 LLM 模型列表（优先联动原版按钮动态轮询，失败自动降级直连 /models 与酒馆后端代理）
+// ============================================================================
+
+export function normalizeLlmBaseAndModelUrls(rawUrl) {
+    let u = String(rawUrl || '').trim();
+    if (!u) return { baseUrl: '', candidateModelUrls: [] };
+    u = u.replace(/\s+/g, '').replace(/\/+$/, '');
+    u = u.replace(/\/(chat\/completions|completions|models)$/i, '');
+    const baseUrl = u;
+    const candidateModelUrls = [`${baseUrl}/models`];
+    if (!/\/(v1|v1beta|api\/v1|openai\/v1)$/i.test(baseUrl)) {
+        candidateModelUrls.push(`${baseUrl}/v1/models`);
+    }
+    return { baseUrl, candidateModelUrls };
+}
+
+export function extractModelIdsFromPayload(payload) {
+    if (!payload) return [];
+    let rawList = [];
+    if (Array.isArray(payload)) {
+        rawList = payload;
+    } else if (Array.isArray(payload.data)) {
+        rawList = payload.data;
+    } else if (Array.isArray(payload.models)) {
+        rawList = payload.models;
+    } else if (payload.result && Array.isArray(payload.result.data)) {
+        rawList = payload.result.data;
+    }
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+        let id = '';
+        if (typeof item === 'string') {
+            id = item.trim();
+        } else if (item && typeof item === 'object') {
+            id = String(item.id || item.model || item.name || '').trim();
+            if (!item.id && item.name && id.startsWith('models/')) {
+                id = id.slice('models/'.length);
+            }
+        }
+        if (id && !seen.has(id)) {
+            seen.add(id);
+            out.push(id);
+        }
+    }
+    return out;
+}
+
+export async function fetchLlmModelsSmart({
+    apiUrl = '',
+    apiKey = '',
+    getRequestHeaders = null,
+    pollTimeoutMs = 6000,
+} = {}) {
+    const { baseUrl, candidateModelUrls } = normalizeLlmBaseAndModelUrls(apiUrl);
+    if (!baseUrl) {
+        throw new Error('请先填写 LLM 接口地址（例如 http://127.0.0.1:2048/v1 或 https://api.openai.com/v1）');
+    }
+
+    const syncOptionsToBackendSelect = (models, keepSelected = '') => {
+        const sel = document.getElementById('ch-llm_model_select');
+        if (!sel || !Array.isArray(models) || models.length === 0) return;
+        const prevVal = keepSelected || sel.value || '';
+        sel.innerHTML = '';
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = `-- 请选择模型 (共 ${models.length} 个) --`;
+        sel.appendChild(emptyOpt);
+        for (const m of models) {
+            const opt = document.createElement('option');
+            opt.value = m;
+            opt.textContent = m;
+            sel.appendChild(opt);
+        }
+        if (prevVal && models.includes(prevVal)) {
+            sel.value = prevVal;
+        }
+    };
+
+    // 路径 1：如果智绘姬后端 DOM 已挂载，先把最新 URL / Key 同步过去并触发原版拉取按钮 + 动态轮询等待
+    if (isBackendDomMounted() && document.getElementById('ch-llm_fetch_models_button')) {
+        const nativeModels = await withChatu8BackendTab('llm', async () => {
+            writeInput('ch-llm_api_url', baseUrl);
+            if (apiKey !== undefined && apiKey !== null) {
+                writeInput('ch-llm_api_key', apiKey);
+            }
+            const sel = document.getElementById('ch-llm_model_select');
+            const fetchBtn = document.getElementById('ch-llm_fetch_models_button');
+            const prevSelected = sel ? sel.value : '';
+            if (sel) {
+                Array.from(sel.options).forEach((opt) => {
+                    if (String(opt.value || '').trim() !== '') {
+                        opt.remove();
+                    }
+                });
+            }
+            await delay(25);
+            fetchBtn.click();
+
+            let sawDisabled = Boolean(fetchBtn.disabled);
+            const startedAt = Date.now();
+            while (Date.now() - startedAt < pollTimeoutMs) {
+                await delay(110);
+                if (fetchBtn.disabled) sawDisabled = true;
+                const opts = sel
+                    ? Array.from(sel.options)
+                        .map((o) => String(o.value || '').trim())
+                        .filter(Boolean)
+                    : [];
+                if (opts.length > 0) {
+                    await delay(60);
+                    const finalOpts = Array.from(sel.options)
+                        .map((o) => String(o.value || '').trim())
+                        .filter(Boolean);
+                    if (prevSelected && finalOpts.includes(prevSelected)) {
+                        sel.value = prevSelected;
+                    }
+                    return Array.from(new Set(finalOpts));
+                }
+                if (sawDisabled && !fetchBtn.disabled && Date.now() - startedAt >= 300) {
+                    break;
+                }
+                // 若原版按钮并未进入 disabled 状态且超过 1500ms 仍无任何结果，提前跳出走直连/代理兜底
+                if (!sawDisabled && Date.now() - startedAt >= 1500) {
+                    break;
+                }
+            }
+            return [];
+        });
+
+        if (Array.isArray(nativeModels) && nativeModels.length > 0) {
+            return nativeModels;
+        }
+    }
+
+    // 路径 2：浏览器直接请求 OpenAI 兼容 /models（完美支持 127.0.0.1 本地反代及支持 CORS 的接口）
+    let lastErrMsg = '';
+    for (const url of candidateModelUrls) {
+        try {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+            const headers = { Accept: 'application/json' };
+            if (apiKey) {
+                headers.Authorization = `Bearer ${apiKey}`;
+            }
+            const resp = await fetch(url, {
+                method: 'GET',
+                headers,
+                signal: ctrl ? ctrl.signal : undefined,
+            });
+            if (timer) clearTimeout(timer);
+            if (resp.ok) {
+                const data = await resp.json();
+                const models = extractModelIdsFromPayload(data);
+                if (models.length > 0) {
+                    if (isBackendDomMounted()) {
+                        await withChatu8BackendTab('llm', () => syncOptionsToBackendSelect(models));
+                    }
+                    return models;
+                }
+            } else {
+                lastErrMsg = `HTTP ${resp.status}`;
+            }
+        } catch (err) {
+            lastErrMsg = err?.message || String(err);
+        }
+    }
+
+    // 路径 3：通过酒馆服务端 /api/backends/chat-completions/status 代理请求（绕过远程接口浏览器 CORS 限制）
+    try {
+        const reqHeaders = {
+            ...(typeof getRequestHeaders === 'function' ? getRequestHeaders() : {}),
+            'Content-Type': 'application/json',
+        };
+        const resp = await fetch('/api/backends/chat-completions/status', {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify({
+                chat_completion_source: 'custom',
+                custom_url: baseUrl,
+                custom_api_key: apiKey || '',
+                custom_include_headers: apiKey ? `Authorization: Bearer ${apiKey}` : '',
+            }),
+        });
+        if (resp.ok) {
+            const data = await resp.json();
+            const models = extractModelIdsFromPayload(data);
+            if (models.length > 0) {
+                if (isBackendDomMounted()) {
+                    await withChatu8BackendTab('llm', () => syncOptionsToBackendSelect(models));
+                }
+                return models;
+            }
+        } else if (!lastErrMsg) {
+            lastErrMsg = `代理返回 HTTP ${resp.status}`;
+        }
+    } catch (err) {
+        if (!lastErrMsg) lastErrMsg = err?.message || String(err);
+    }
+
+    throw new Error(
+        lastErrMsg
+            ? `未能从接口拉取到模型列表（${lastErrMsg}），请检查接口地址/密钥或点「手填」直接输入模型名`
+            : '接口返回了空的模型列表，请检查接口地址/密钥或点「手填」直接输入模型名',
+    );
+}
+
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.2.8',
+    pluginVersion = '1.2.9',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -1944,6 +2152,8 @@ export function openChatu8LiteHub({
     let currentTab = initialTab;
     let currentCharSubTab = 'char'; // 'char' | 'outfit' | 'enable'
     let pendingImportBundle = null;
+    let quickstartPulledModels = [];
+    let quickstartManualModelOpen = false;
     let charLiveSyncTimer = null;
     let naiLiveSyncTimer = null;
 
@@ -2171,6 +2381,13 @@ export function openChatu8LiteHub({
                 llmUrl = String(readInput('ch-llm_api_url', ''));
                 llmKey = String(readInput('ch-llm_api_key', ''));
                 llmModel = String(readInput('ch-llm_model_input', ''));
+                const backendModelSel = readSelect('ch-llm_model_select');
+                const backendModels = (backendModelSel?.options || [])
+                    .map((o) => String(o.value || '').trim())
+                    .filter(Boolean);
+                if (backendModels.length > 0) {
+                    quickstartPulledModels = Array.from(new Set([...backendModels, ...quickstartPulledModels]));
+                }
             });
         }
 
@@ -2220,20 +2437,8 @@ export function openChatu8LiteHub({
                     </div>
 
                     <div class="st-chatu8-lite-field">
-                        <label>当前 LLM 配置档案</label>
-                        <select class="st-chatu8-lite-select" data-field="qs-llm-profile">
-                            ${renderOptionsHtml(llmProfile, '默认档案')}
-                        </select>
-                    </div>
-
-                    <div class="st-chatu8-lite-field">
-                        <label>LLM 模型名称（如 <code>claude-sonnet-4-5</code> / <code>gemini-2.5-pro</code>）</label>
-                        <input type="text" class="st-chatu8-lite-input" data-field="qs-llm-model" value="${escapeHtml(llmModel)}" placeholder="输入或去「LLM 生词」页拉取模型列表" />
-                    </div>
-
-                    <div class="st-chatu8-lite-field">
                         <label>LLM 接口地址（OpenAI 兼容 Base URL，通常以 <code>/v1</code> 结尾）</label>
-                        <input type="text" class="st-chatu8-lite-input" data-field="qs-llm-url" value="${escapeHtml(llmUrl)}" placeholder="例如 https://api.openai.com/v1" />
+                        <input type="text" class="st-chatu8-lite-input" data-field="qs-llm-url" value="${escapeHtml(llmUrl)}" placeholder="例如 https://api.openai.com/v1 或 http://127.0.0.1:2048/v1" />
                     </div>
 
                     <div class="st-chatu8-lite-field">
@@ -2242,6 +2447,26 @@ export function openChatu8LiteHub({
                             <input type="password" class="st-chatu8-lite-input" data-field="qs-llm-key" value="${escapeHtml(llmKey)}" placeholder="粘贴你的 LLM API Key" autocomplete="off" />
                             <button type="button" class="st-chatu8-para-mini-btn" data-action="toggle-pwd" data-target="qs-llm-key">显示</button>
                         </div>
+                    </div>
+
+                    <div class="st-chatu8-lite-field">
+                        <label>当前 LLM 配置档案</label>
+                        <select class="st-chatu8-lite-select" data-field="qs-llm-profile">
+                            ${renderOptionsHtml(llmProfile, '默认档案')}
+                        </select>
+                    </div>
+
+                    <div class="st-chatu8-lite-field">
+                        <div class="st-chatu8-lite-label-row">
+                            <label data-role="qs-model-label">LLM 模型${quickstartPulledModels.length > 0 ? `（已拉取 ${quickstartPulledModels.length} 个，可直接选）` : '（点右侧拉取后直接选）'}</label>
+                            <button type="button" class="st-chatu8-lite-link-btn" data-action="qs-toggle-manual-model">${quickstartManualModelOpen ? '收起手填' : '✏️ 手填/搜索'}</button>
+                        </div>
+                        <div class="st-chatu8-lite-secret-row">
+                            <select class="st-chatu8-lite-select" data-field="qs-llm-model-select"></select>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-action="qs-fetch-models" title="用上方填好的接口地址与密钥直接获取可选模型列表">🔄 拉取模型</button>
+                        </div>
+                        <input type="search" class="st-chatu8-lite-input" data-field="qs-llm-model-filter" placeholder="🔍 输入关键词筛选上方模型下拉框（如 gemini / claude）..." style="margin-top:6px;display:${quickstartManualModelOpen && quickstartPulledModels.length > 0 ? 'block' : 'none'};" />
+                        <input type="text" class="st-chatu8-lite-input" data-field="qs-llm-model" value="${escapeHtml(llmModel)}" placeholder="手动输入模型名称（如 claude-sonnet-4-5 / gemini-2.5-pro）" style="margin-top:6px;display:${quickstartManualModelOpen ? 'block' : 'none'};" />
                     </div>
                 </div>
 
@@ -2326,6 +2551,185 @@ export function openChatu8LiteHub({
 
         bindPasswordToggles(bodyEl);
 
+        const qsModelSelectEl = bodyEl.querySelector('[data-field="qs-llm-model-select"]');
+        const qsModelInputEl = bodyEl.querySelector('[data-field="qs-llm-model"]');
+        const qsModelFilterEl = bodyEl.querySelector('[data-field="qs-llm-model-filter"]');
+        const qsModelLabelEl = bodyEl.querySelector('[data-role="qs-model-label"]');
+        const qsManualToggleBtn = bodyEl.querySelector('[data-action="qs-toggle-manual-model"]');
+
+        const rebuildQsModelSelectOptions = (filterKeyword = '') => {
+            if (!qsModelSelectEl || !qsModelInputEl) return;
+            const currentVal = qsModelInputEl.value.trim();
+            const kw = String(filterKeyword || '').trim().toLowerCase();
+            const matchedModels = kw
+                ? quickstartPulledModels.filter((m) => m.toLowerCase().includes(kw))
+                : [...quickstartPulledModels];
+
+            qsModelSelectEl.innerHTML = '';
+
+            if (currentVal && !matchedModels.includes(currentVal)) {
+                const curOpt = document.createElement('option');
+                curOpt.value = currentVal;
+                curOpt.textContent = quickstartPulledModels.length > 0
+                    ? `${currentVal}（当前已设）`
+                    : `${currentVal}`;
+                qsModelSelectEl.appendChild(curOpt);
+            }
+
+            if (matchedModels.length === 0 && !currentVal) {
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = kw
+                    ? `未匹配到含 "${filterKeyword}" 的模型`
+                    : '点右侧「🔄 拉取模型」直接选...';
+                qsModelSelectEl.appendChild(emptyOpt);
+            }
+
+            for (const m of matchedModels) {
+                const opt = document.createElement('option');
+                opt.value = m;
+                opt.textContent = m;
+                qsModelSelectEl.appendChild(opt);
+            }
+
+            const manualOpt = document.createElement('option');
+            manualOpt.value = '__manual__';
+            manualOpt.textContent = '✏️ 手动输入自定义模型名称...';
+            qsModelSelectEl.appendChild(manualOpt);
+
+            if (currentVal) {
+                qsModelSelectEl.value = currentVal;
+            } else if (matchedModels.length > 0) {
+                qsModelSelectEl.value = matchedModels[0];
+                qsModelInputEl.value = matchedModels[0];
+            } else {
+                qsModelSelectEl.value = '';
+            }
+
+            if (qsModelLabelEl) {
+                qsModelLabelEl.textContent = quickstartPulledModels.length > 0
+                    ? `LLM 模型（已拉取 ${quickstartPulledModels.length} 个${kw ? `，筛出 ${matchedModels.length} 个` : ''}，直接下拉选）`
+                    : 'LLM 模型（点右侧拉取后直接选）';
+            }
+        };
+
+        const setQsManualBoxVisible = (visible, focusInput = false) => {
+            quickstartManualModelOpen = Boolean(visible);
+            if (qsModelInputEl) {
+                qsModelInputEl.style.display = quickstartManualModelOpen ? 'block' : 'none';
+            }
+            if (qsModelFilterEl) {
+                qsModelFilterEl.style.display =
+                    quickstartManualModelOpen && quickstartPulledModels.length > 0 ? 'block' : 'none';
+            }
+            if (qsManualToggleBtn) {
+                qsManualToggleBtn.textContent = quickstartManualModelOpen ? '收起手填' : '✏️ 手填/搜索';
+            }
+            if (focusInput && qsModelInputEl) {
+                qsModelInputEl.focus();
+            }
+        };
+
+        const persistSelectedQsModelToBackend = async (chosenModel) => {
+            if (!chosenModel || !isBackendDomMounted()) return;
+            const curUrl = bodyEl.querySelector('[data-field="qs-llm-url"]')?.value?.trim() || '';
+            const curKey = bodyEl.querySelector('[data-field="qs-llm-key"]')?.value?.trim() || '';
+            await withChatu8BackendTab('llm', async () => {
+                if (curUrl) writeInput('ch-llm_api_url', curUrl);
+                if (curKey) writeInput('ch-llm_api_key', curKey);
+                const backendSel = document.getElementById('ch-llm_model_select');
+                if (backendSel && Array.from(backendSel.options).some((o) => o.value === chosenModel)) {
+                    writeInput('ch-llm_model_select', chosenModel);
+                }
+                writeInput('ch-llm_model_input', chosenModel);
+                await delay(35);
+                if (curUrl) {
+                    document.getElementById('ch-save_llm_profile_button')?.click();
+                }
+            });
+            await saveAllSettings();
+        };
+
+        rebuildQsModelSelectOptions();
+
+        qsManualToggleBtn?.addEventListener('click', () => {
+            setQsManualBoxVisible(!quickstartManualModelOpen, !quickstartManualModelOpen);
+        });
+
+        qsModelFilterEl?.addEventListener('input', () => {
+            rebuildQsModelSelectOptions(qsModelFilterEl.value);
+        });
+
+        qsModelInputEl?.addEventListener('input', () => {
+            const typed = qsModelInputEl.value.trim();
+            if (qsModelSelectEl && typed && Array.from(qsModelSelectEl.options).some((o) => o.value === typed)) {
+                qsModelSelectEl.value = typed;
+            }
+        });
+
+        qsModelSelectEl?.addEventListener('change', async () => {
+            const picked = qsModelSelectEl.value;
+            if (picked === '__manual__') {
+                setQsManualBoxVisible(true, true);
+                rebuildQsModelSelectOptions(qsModelFilterEl?.value || '');
+                return;
+            }
+            if (!picked) return;
+            if (qsModelInputEl) {
+                qsModelInputEl.value = picked;
+            }
+            await persistSelectedQsModelToBackend(picked);
+            toastr.success(`已选定并同步模型：${picked}`, '🤖 LLM 模型已更新');
+        });
+
+        bodyEl.querySelector('[data-action="qs-fetch-models"]')?.addEventListener('click', async (e) => {
+            const fetchBtn = e.currentTarget;
+            const typedUrl = bodyEl.querySelector('[data-field="qs-llm-url"]')?.value?.trim() || '';
+            const typedKey = bodyEl.querySelector('[data-field="qs-llm-key"]')?.value?.trim() || '';
+            if (!typedUrl) {
+                toastr.warning('请先在上方填写 LLM 接口地址（例如 http://127.0.0.1:2048/v1）再拉取模型。', '缺少接口地址');
+                bodyEl.querySelector('[data-field="qs-llm-url"]')?.focus();
+                return;
+            }
+            const origLabel = fetchBtn.textContent;
+            fetchBtn.disabled = true;
+            fetchBtn.textContent = '⏳ 拉取中...';
+            try {
+                const prevModel = qsModelInputEl?.value?.trim() || '';
+                const models = await fetchLlmModelsSmart({
+                    apiUrl: typedUrl,
+                    apiKey: typedKey,
+                    getRequestHeaders,
+                });
+                quickstartPulledModels = models;
+                if (models.length >= 25 && qsModelFilterEl) {
+                    qsModelFilterEl.style.display = 'block';
+                }
+                rebuildQsModelSelectOptions(qsModelFilterEl?.value || '');
+                // 如果之前还没填模型，自动选中并保存第一个拉取到的模型
+                if (!prevModel && models.length > 0 && qsModelInputEl) {
+                    qsModelInputEl.value = models[0];
+                    qsModelSelectEl.value = models[0];
+                    await persistSelectedQsModelToBackend(models[0]);
+                }
+                try {
+                    qsModelSelectEl?.focus();
+                } catch {
+                    // ignore
+                }
+                toastr.success(
+                    `成功拉取 ${models.length} 个模型！直接点击左侧下拉框即可切换。`,
+                    '🔄 模型列表已就绪',
+                );
+            } catch (err) {
+                setQsManualBoxVisible(true, true);
+                toastr.error(err?.message || String(err), '拉取模型失败');
+            } finally {
+                fetchBtn.disabled = false;
+                fetchBtn.textContent = origLabel;
+            }
+        });
+
         bodyEl.querySelector('[data-field="qs-llm-profile"]')?.addEventListener('change', async (e) => {
             const val = e.target.value;
             await withChatu8BackendTab('llm', async () => {
@@ -2334,7 +2738,15 @@ export function openChatu8LiteHub({
                 bodyEl.querySelector('[data-field="qs-llm-url"]').value = String(readInput('ch-llm_api_url', ''));
                 bodyEl.querySelector('[data-field="qs-llm-key"]').value = String(readInput('ch-llm_api_key', ''));
                 bodyEl.querySelector('[data-field="qs-llm-model"]').value = String(readInput('ch-llm_model_input', ''));
+                const backendSel = readSelect('ch-llm_model_select');
+                const backendOpts = (backendSel?.options || [])
+                    .map((o) => String(o.value || '').trim())
+                    .filter(Boolean);
+                if (backendOpts.length > 0) {
+                    quickstartPulledModels = backendOpts;
+                }
             });
+            rebuildQsModelSelectOptions(qsModelFilterEl?.value || '');
         });
 
         bodyEl.querySelector('[data-action="qs-save-keys"]')?.addEventListener('click', async () => {
@@ -4386,6 +4798,9 @@ export function openChatu8LiteHub({
                 const val = el.type === 'checkbox' ? el.checked : el.value;
                 await withChatu8BackendTab('llm', async () => {
                     writeInput(id, val);
+                    if (id === 'ch-llm_model_select' && val) {
+                        writeInput('ch-llm_model_input', val);
+                    }
                     delete el.dataset.userDirty;
                     await delay(60);
                 });
@@ -4399,6 +4814,29 @@ export function openChatu8LiteHub({
         bodyEl.querySelectorAll('[data-llm-click]').forEach((btn) => {
             btn.addEventListener('click', async () => {
                 const id = btn.dataset.llmClick;
+                if (id === 'ch-llm_fetch_models_button') {
+                    const typedUrl = bodyEl.querySelector('[data-llm-bind="ch-llm_api_url"]')?.value?.trim() || '';
+                    const typedKey = bodyEl.querySelector('[data-llm-bind="ch-llm_api_key"]')?.value?.trim() || '';
+                    const origText = btn.textContent;
+                    btn.disabled = true;
+                    btn.textContent = '⏳ 拉取中...';
+                    try {
+                        const models = await fetchLlmModelsSmart({
+                            apiUrl: typedUrl,
+                            apiKey: typedKey,
+                            getRequestHeaders,
+                        });
+                        quickstartPulledModels = models;
+                        toastr.success(`成功获取 ${models.length} 个模型，可在下拉框直接选择！`, '🔄 获取模型成功');
+                    } catch (err) {
+                        toastr.error(err?.message || String(err), '获取模型失败');
+                    } finally {
+                        btn.disabled = false;
+                        btn.textContent = origText;
+                    }
+                    await renderLlmTab();
+                    return;
+                }
                 const waitMs = Number(btn.dataset.waitMs) || 240;
                 const skipFlush = Boolean(btn.dataset.skipFlush);
                 btn.disabled = true;
