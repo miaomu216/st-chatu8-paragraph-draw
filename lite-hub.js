@@ -1797,7 +1797,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.10',
+    pluginVersion = '1.4.11',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2654,7 +2654,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.10',
+    pluginVersion = '1.4.11',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -4272,34 +4272,40 @@ export function openChatu8LiteHub({
             }
 
             // 1. 若用户刚从「🖼️ 可视化」弹窗选了别的预设，自动整页刷新以对齐
+            //    注意：当用户正在搜索过滤下拉框时，liteSel.options.length 会被筛选变短，
+            //    必须以未筛选总数量（fullOptionCount）对比，且不要在搜索框获焦时强行重绘打断输入。
+            const shouldSyncPresetSelect = (presetId) => {
+                const backendSel = document.getElementById(presetId);
+                const liteSel = bodyEl.querySelector(`[data-char-bind="${presetId}"]`);
+                if (!backendSel || !liteSel || document.activeElement === liteSel) return false;
+                if (!backendSel.value && liteSel.value) {
+                    writeInput(presetId, liteSel.value);
+                    return false;
+                }
+                const filterInput = bodyEl.querySelector(`[data-preset-filter-for="${presetId}"]`);
+                const isSearchFocused = Boolean(filterInput && document.activeElement === filterInput);
+                const expectedLen = liteSel.dataset.fullOptionCount
+                    ? Number(liteSel.dataset.fullOptionCount)
+                    : liteSel.options.length;
+                if (backendSel.value && backendSel.value !== liteSel.value) {
+                    return !isSearchFocused;
+                }
+                if (backendSel.options.length !== expectedLen) {
+                    return !isSearchFocused;
+                }
+                return false;
+            };
+
             if (currentCharSubTab === 'char') {
-                const backendSel = document.getElementById('character_preset_id');
-                const liteSel = bodyEl.querySelector('[data-char-bind="character_preset_id"]');
-                if (backendSel && liteSel && document.activeElement !== liteSel) {
-                    if (!backendSel.value && liteSel.value) {
-                        writeInput('character_preset_id', liteSel.value);
-                    } else if (
-                        (backendSel.value && backendSel.value !== liteSel.value) ||
-                        backendSel.options.length !== liteSel.options.length
-                    ) {
-                        renderCharacterTab();
-                        return;
-                    }
+                if (shouldSyncPresetSelect('character_preset_id')) {
+                    renderCharacterTab();
+                    return;
                 }
                 syncPhotoDom('char', 'char_photo_preview', 'character_preset_id', 'lite-char-photo-img', 'lite-char-photo-empty');
             } else if (currentCharSubTab === 'outfit') {
-                const backendSel = document.getElementById('outfit_preset_id');
-                const liteSel = bodyEl.querySelector('[data-char-bind="outfit_preset_id"]');
-                if (backendSel && liteSel && document.activeElement !== liteSel) {
-                    if (!backendSel.value && liteSel.value) {
-                        writeInput('outfit_preset_id', liteSel.value);
-                    } else if (
-                        (backendSel.value && backendSel.value !== liteSel.value) ||
-                        backendSel.options.length !== liteSel.options.length
-                    ) {
-                        renderCharacterTab();
-                        return;
-                    }
+                if (shouldSyncPresetSelect('outfit_preset_id')) {
+                    renderCharacterTab();
+                    return;
                 }
                 syncPhotoDom('outfit', 'outfit_photo_preview', 'outfit_preset_id', 'lite-outfit-photo-img', 'lite-outfit-photo-empty');
             }
@@ -4437,7 +4443,7 @@ export function openChatu8LiteHub({
                 <div class="st-chatu8-lite-card">
                     <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
                         ${(snap.charPreset?.options?.length || 0) > 6 ? `
-                            <input type="text" class="st-chatu8-lite-input" data-preset-filter-for="character_preset_id" placeholder="🔍 搜索角色预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
+                            <input type="search" class="st-chatu8-lite-input" data-preset-filter-for="character_preset_id" placeholder="🔍 搜索角色预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
                         ` : ''}
                         <select class="st-chatu8-lite-select" data-char-bind="character_preset_id" data-rerender-on-change="1" style="flex:1 1 180px;">
                             ${renderOptionsHtml(snap.charPreset, '暂无角色预设')}
@@ -4611,7 +4617,7 @@ export function openChatu8LiteHub({
                 <div class="st-chatu8-lite-card">
                     <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
                         ${(snap.outfitPreset?.options?.length || 0) > 6 ? `
-                            <input type="text" class="st-chatu8-lite-input" data-preset-filter-for="outfit_preset_id" placeholder="🔍 搜索服装预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
+                            <input type="search" class="st-chatu8-lite-input" data-preset-filter-for="outfit_preset_id" placeholder="🔍 搜索服装预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
                         ` : ''}
                         <select class="st-chatu8-lite-select" data-char-bind="outfit_preset_id" data-rerender-on-change="1" style="flex:1 1 180px;">
                             ${renderOptionsHtml(snap.outfitPreset, '暂无服装预设')}
@@ -5419,6 +5425,8 @@ export function openChatu8LiteHub({
                 value: o.value,
                 label: (o.textContent || o.value || '').trim(),
             }));
+            selEl.dataset.fullOptionCount = String(allOpts.length);
+            let isComposing = false;
 
             const applySelectFilter = () => {
                 const q = (filterEl.value || '').trim();
@@ -5427,9 +5435,9 @@ export function openChatu8LiteHub({
                     selEl.innerHTML = allOpts
                         .map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === currentVal ? 'selected' : ''}>${escapeHtml(o.label)}</option>`)
                         .join('');
-                    return allOpts;
+                    return allOpts.filter((o) => o.value);
                 }
-                const matched = allOpts.filter((o) => o.value && matchesTagSearchQuery(o.label || o.value, q));
+                const matched = allOpts.filter((o) => o.value && (matchesTagSearchQuery(o.label, q) || matchesTagSearchQuery(o.value, q)));
                 const currentObj = allOpts.find((o) => o.value === currentVal);
                 const htmlParts = [];
                 if (currentObj && !matched.some((m) => m.value === currentVal)) {
@@ -5450,11 +5458,28 @@ export function openChatu8LiteHub({
                 return matched;
             };
 
+            filterEl.addEventListener('compositionstart', () => {
+                isComposing = true;
+            });
+            filterEl.addEventListener('compositionend', () => {
+                isComposing = false;
+                applySelectFilter();
+            });
             filterEl.addEventListener('input', () => {
                 applySelectFilter();
             });
+            filterEl.addEventListener('search', () => {
+                applySelectFilter();
+            });
             filterEl.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Escape' && filterEl.value) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    filterEl.value = '';
+                    applySelectFilter();
+                    return;
+                }
+                if (e.key === 'Enter' && !isComposing && !e.isComposing) {
                     e.preventDefault();
                     const matched = applySelectFilter();
                     if (matched.length > 0 && matched[0].value && selEl.value !== matched[0].value) {
