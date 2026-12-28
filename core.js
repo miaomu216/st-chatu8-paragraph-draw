@@ -4,12 +4,11 @@
 // ============================================================================
 
 export const DEFAULT_PROMPT_TEMPLATE = [
-    '【指定段落生图模式 - 最高优先级指令】',
-    '请仅针对下方 <target_paragraph> 中用户选定的这一段正文内容，生成 1 张精准贴合该段描写（人物动作、表情、构图、环境氛围）的配图提示词；其余楼层正文仅作为人物外貌、服装与场景连贯性的参考，严禁为其他段落额外生图。',
+    '请为以下段落生成 1 张图片：',
     '<target_paragraph>',
     '{{selected}}',
     '</target_paragraph>',
-    '【定位锚点要求】请将输出中的 regex 定位文本严格设为：{{anchor}}',
+    '插入位置（regex）：{{anchor}}',
     '{{demand}}',
 ].join('\n');
 
@@ -364,7 +363,7 @@ export function buildParagraphDirective({
     const trimmedSelected = String(selectedText || '').trim();
     const trimmedAnchor = String(anchorLine || '').trim();
     const trimmedDemand = String(userDemand || '').trim();
-    const demandBlock = trimmedDemand ? `【用户额外画面需求】${trimmedDemand}` : '';
+    const demandBlock = trimmedDemand ? `补充需求：${trimmedDemand}` : '';
 
     const validGroups = Array.isArray(groups)
         ? groups.filter((g) => g && String(g.combinedText || '').trim())
@@ -383,17 +382,15 @@ export function buildParagraphDirective({
                 return [
                     `<target_group index="${idx + 1}" label="${gLabel}">`,
                     gText,
-                    `【第 ${idx + 1} 张配图必填 regex 定位锚点】：${gAnchor}`,
+                    `插入位置（regex）：${gAnchor}`,
                     `</target_group>`,
                 ].join('\n');
             })
             .join('\n\n');
 
         return [
-            `【分组指定段落生图模式 - 最高优先级指令】`,
-            `用户在本楼层中共选定了 ${validGroups.length} 组不相连的连续段落。请严格按顺序共生成 ${validGroups.length} 张配图（每一组内的连续段落合并提炼为 1 张单图，共 ${validGroups.length} 张；严禁把不同组合并成 1 张图，严禁为同一组拆出多张图，也严禁为未选中的其他段落生图）：`,
+            `请为以下 ${validGroups.length} 组段落各生成 1 张图片：`,
             groupBlocks,
-            `【定位锚点硬性要求】第 1 至第 ${validGroups.length} 张配图输出中的 regex 定位文本，必须严格一一对应填写上方各组的【必填 regex 定位锚点】原文，使每张图精准插入在各自那一组段落的末尾！`,
             demandBlock,
         ]
             .filter(Boolean)
@@ -401,7 +398,7 @@ export function buildParagraphDirective({
             .trim();
     }
 
-    // 情况 B：关闭「每组合成单图」（自由多图）且选中了 >= 2 个自然段 -> 每段提供各自独立锚点，严禁全部堆到最后一段
+    // 情况 B：关闭「每组合成单图」（自由多图）且选中了 >= 2 个自然段 -> 每段提供各自独立锚点
     if (!singleImageOnly && validParas.length >= 2) {
         const paraBlocks = validParas
             .map((p, idx) => {
@@ -410,19 +407,17 @@ export function buildParagraphDirective({
                 const pAnchor = String(p.anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
                 return [
                     `[${pLabel}]`,
-                    `正文：${pText}`,
-                    `该段专属 regex 定位锚点：${pAnchor}`,
+                    pText,
+                    `插入位置（regex）：${pAnchor}`,
                 ].join('\n');
             })
             .join('\n\n');
 
         return [
-            `【指定段落多图模式 - 最高优先级指令】`,
-            `请仅围绕下方 <selected_paragraphs> 中用户选定的段落生成配图（可根据场景变化为其中每个关键段落各生成 1 张配图，其余未选中正文仅作人物外貌与背景参考，严禁为未选中段落生图）：`,
+            `请为以下段落生成图片：`,
             `<selected_paragraphs>`,
             paraBlocks,
             `</selected_paragraphs>`,
-            `【定位锚点硬性要求】每张配图中的 regex 定位文本，必须严格填写该张图所描绘的那个段落对应的【该段专属 regex 定位锚点】，使每张图分别插在各自对应段落的末尾，严禁把多张图的 regex 全部填成最后一段！`,
             demandBlock,
         ]
             .filter(Boolean)
@@ -438,7 +433,7 @@ export function buildParagraphDirective({
 
     let tpl = String(template || DEFAULT_PROMPT_TEMPLATE);
     if (!singleImageOnly) {
-        tpl = tpl.replace(/生成\s*1\s*张/, '仅围绕该段生成');
+        tpl = tpl.replace(/生成\s*1\s*张图片/, '生成图片').replace(/生成\s*1\s*张/, '仅围绕该段生成');
     }
 
     return tpl
