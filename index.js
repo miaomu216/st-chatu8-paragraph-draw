@@ -13,27 +13,30 @@ import {
     saveChatConditional,
     saveSettings,
     saveSettingsDebounced,
+    updateMessageBlock,
 } from '../../../../script.js';
 import { extension_settings, getContext } from '../../../extensions.js';
 import {
     DEFAULT_PROMPT_TEMPLATE,
     buildParagraphDirective,
     computeTextSimilarity,
+    countImageTagsInMessage,
     extractExistingPureTags,
     hasImageBlockInResponse,
     parseMessageParagraphs,
     resolveAnchorLine,
     rewriteLlmImageResponse,
+    stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.11';
+} from './core.js?v=1.4.12';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.11';
+} from './lite-hub.js?v=1.4.12';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.11';
+const PLUGIN_VERSION = '1.4.12';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -44,6 +47,7 @@ const CHATU8_EVENTS = {
     LLM_IMAGE_GEN_REQUEST: 'ch-llm-image-gen-request',
     LLM_IMAGE_GEN_RESPONSE: 'ch-llm-image-gen-response',
     CANCEL_LLM_BY_ID: 'st_chatu8_cancel_llm_request_by_id',
+    CANCEL_LLM_TASK: 'st_chatu8_cancel_llm_task',
 };
 
 const DEFAULT_SETTINGS = {
@@ -66,6 +70,10 @@ const DEFAULT_SETTINGS = {
 };
 
 let activeJob = null;
+const activeChatu8LlmIds = new Set();
+const activeChatu8LlmTimers = new Map();
+let llmStopPillEl = null;
+let isManualAbortingChatu8Llm = false;
 let activeInlineSession = null;
 let selectionBarEl = null;
 let lastSelectionState = null;
@@ -296,6 +304,12 @@ function syncFloatingBall() {
             return;
         }
 
+        // 若正在进行智绘姬 LLM 生词，单击直接强制中断（就像正文生成时的方块停止键）
+        if (activeChatu8LlmIds.size > 0) {
+            abortChatu8LlmGeneration();
+            return;
+        }
+
         // 未发生拖拽 -> 单击切换打开/关闭极简面板
         const openOverlay = document.querySelector('.st-chatu8-lite-overlay');
         if (openOverlay) {
@@ -311,6 +325,148 @@ function syncFloatingBall() {
     document.body.appendChild(ball);
     floatingBallEl = ball;
     clampFloatingBallPosition(ball);
+    syncChatu8LlmStopUI();
+}
+
+// ============================================================================
+// 智绘姬 LLM 生词「■ 强制中断」控制（同时联动悬浮球变方块 + 底部停止键）
+// ============================================================================
+
+function ensureLlmStopPill() {
+    if (llmStopPillEl && document.body.contains(llmStopPillEl)) {
+        return llmStopPillEl;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'st-chatu8-llm-stop-btn';
+    btn.className = 'st-chatu8-llm-stop-btn';
+    btn.title = '强制中断智绘姬当前 LLM 生词请求';
+    btn.setAttribute('aria-label', '停止智绘姬 LLM 生成');
+    btn.innerHTML = '<i class="fa-solid fa-stop"></i><span>停止生词</span>';
+    btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        abortChatu8LlmGeneration();
+    });
+    document.body.appendChild(btn);
+    llmStopPillEl = btn;
+    return btn;
+}
+
+function positionLlmStopPill() {
+    if (!llmStopPillEl) return;
+    const sendForm = document.getElementById('send_form');
+    if (sendForm) {
+        const rect = sendForm.getBoundingClientRect();
+        if (rect.height > 0 && rect.top > 40) {
+            const bottomPx = Math.max(12, Math.round(window.innerHeight - rect.top + 8));
+            llmStopPillEl.style.bottom = `${bottomPx}px`;
+            return;
+        }
+    }
+    llmStopPillEl.style.bottom = '76px';
+}
+
+function syncChatu8LlmStopUI() {
+    const busy = activeChatu8LlmIds.size > 0;
+    if (floatingBallEl && document.body.contains(floatingBallEl)) {
+        floatingBallEl.classList.toggle('is-llm-stopping', busy);
+        if (busy) {
+            floatingBallEl.innerHTML = '<i class="fa-solid fa-stop"></i>';
+            floatingBallEl.title = '点击强制中断智绘姬 LLM 生词（可拖动）';
+            floatingBallEl.setAttribute('aria-label', '强制中断智绘姬 LLM 生词');
+        } else {
+            floatingBallEl.innerHTML = '<i class="fa-solid fa-palette"></i>';
+            floatingBallEl.title = '智绘姬·NAI 极简面板（可拖动位置，点击打开/收起）';
+            floatingBallEl.setAttribute('aria-label', '打开智绘姬 NAI 极简面板');
+        }
+    }
+
+    if (busy) {
+        const pill = ensureLlmStopPill();
+        pill.classList.add('is-visible');
+        positionLlmStopPill();
+    } else if (llmStopPillEl) {
+        llmStopPillEl.classList.remove('is-visible');
+    }
+}
+
+function trackChatu8LlmStart(reqId) {
+    const key = reqId || `__anon_${Date.now()}`;
+    activeChatu8LlmIds.add(key);
+    if (activeChatu8LlmTimers.has(key)) {
+        clearTimeout(activeChatu8LlmTimers.get(key));
+    }
+    // 10 分钟兜底自动释放，防止按钮永久卡在停止状态
+    const timer = setTimeout(() => {
+        trackChatu8LlmEnd(key);
+    }, 620000);
+    activeChatu8LlmTimers.set(key, timer);
+    syncChatu8LlmStopUI();
+}
+
+function trackChatu8LlmEnd(reqId) {
+    if (!reqId) return;
+    if (activeChatu8LlmTimers.has(reqId)) {
+        clearTimeout(activeChatu8LlmTimers.get(reqId));
+        activeChatu8LlmTimers.delete(reqId);
+    }
+    activeChatu8LlmIds.delete(reqId);
+    syncChatu8LlmStopUI();
+}
+
+function clearAllChatu8LlmTracking() {
+    for (const timer of activeChatu8LlmTimers.values()) {
+        clearTimeout(timer);
+    }
+    activeChatu8LlmTimers.clear();
+    activeChatu8LlmIds.clear();
+    syncChatu8LlmStopUI();
+}
+
+function abortChatu8LlmGeneration() {
+    if (isManualAbortingChatu8Llm) return;
+    isManualAbortingChatu8Llm = true;
+    const ids = [...activeChatu8LlmIds];
+    try {
+        for (const id of ids) {
+            if (id && !String(id).startsWith('__anon_')) {
+                eventSource.emit(CHATU8_EVENTS.CANCEL_LLM_BY_ID, { id, reason: 'cancelled' });
+            }
+        }
+        eventSource.emit(CHATU8_EVENTS.CANCEL_LLM_TASK, {});
+        cleanupActiveJob('用户手动强制中断');
+        clearAllChatu8LlmTracking();
+        toastr.info('已强制中断智绘姬 LLM 生成', '智绘姬助手');
+    } catch (err) {
+        console.warn(`[${EXTENSION_NAME}] 中断智绘姬 LLM 请求异常:`, err);
+        clearAllChatu8LlmTracking();
+    } finally {
+        setTimeout(() => {
+            isManualAbortingChatu8Llm = false;
+        }, 120);
+    }
+}
+
+function initChatu8LlmAbortMonitor() {
+    eventSource.on(CHATU8_EVENTS.LLM_IMAGE_GEN_REQUEST, (data) => {
+        trackChatu8LlmStart(data?.id);
+    });
+    eventSource.on(CHATU8_EVENTS.LLM_IMAGE_GEN_RESPONSE, (data) => {
+        if (data?.id) {
+            trackChatu8LlmEnd(data.id);
+        } else {
+            clearAllChatu8LlmTracking();
+        }
+    });
+    eventSource.on(CHATU8_EVENTS.CANCEL_LLM_BY_ID, (data) => {
+        if (isManualAbortingChatu8Llm) return;
+        if (data?.id) trackChatu8LlmEnd(data.id);
+    });
+    eventSource.on(CHATU8_EVENTS.CANCEL_LLM_TASK, () => {
+        if (isManualAbortingChatu8Llm) return;
+        clearAllChatu8LlmTracking();
+    });
 }
 
 /**
@@ -2360,6 +2516,11 @@ function openParagraphModal({
         ? `<button type="button" class="st-chatu8-para-modal-update-btn" data-role="modal-update-plugin" title="检测到插件新版本，点击一键拉取更新并刷新">⬆️ 更新${updateState.remoteVersion ? ` v${escapeHtml(updateState.remoteVersion)}` : '新版'}</button>`
         : '';
 
+    const existingTagCount = countImageTagsInMessage(getMessageTextSafe(mesId));
+    const deleteAllTagsBtnHtml = existingTagCount > 0
+        ? `<button type="button" class="st-chatu8-para-mini-btn danger" data-role="delete-all-tags" title="一键移除本楼层全部 <image> 生图标签（保留正文文字）">🗑️ 删本楼Tag (${existingTagCount})</button>`
+        : '';
+
     modal.innerHTML = `
         <div class="st-chatu8-para-modal-header">
             <div class="st-chatu8-para-modal-title">
@@ -2378,6 +2539,7 @@ function openParagraphModal({
                 <div class="st-chatu8-para-hint-row">
                     <span>已选定的生图片段：</span>
                     <div class="st-chatu8-para-quick-actions">
+                        ${deleteAllTagsBtnHtml}
                         <button type="button" class="st-chatu8-para-mini-btn" data-role="switch-to-picker">改用按段勾选</button>
                     </div>
                 </div>
@@ -2390,6 +2552,7 @@ function openParagraphModal({
                         <button type="button" class="st-chatu8-para-mini-btn" data-role="fill-range" title="已点选首尾两段时，一键补齐中间所有段落">↔️ 补齐区间</button>
                         <button type="button" class="st-chatu8-para-mini-btn" data-role="select-all">全选</button>
                         <button type="button" class="st-chatu8-para-mini-btn" data-role="clear-selection">清空</button>
+                        ${deleteAllTagsBtnHtml}
                     </div>
                 </div>
                 <div class="st-chatu8-para-list"></div>
@@ -2871,6 +3034,17 @@ function openParagraphModal({
 
     updateStatus();
 
+    const deleteAllTagsBtn = modal.querySelector('[data-role="delete-all-tags"]');
+    deleteAllTagsBtn?.addEventListener('click', async () => {
+        const removed = await deleteImageTagsForMessage(mesId);
+        if (removed > 0) {
+            deleteAllTagsBtn.remove();
+            modal.querySelectorAll('.st-chatu8-para-badge').forEach((el) => el.remove());
+            const freshMesText = document.querySelector(`#chat .mes[mesid="${mesId}"] .mes_text`);
+            if (freshMesText) mesTextEl = freshMesText;
+        }
+    });
+
     submitBtn.addEventListener('click', () => {
         let finalText = '';
         let explicitRawLine = '';
@@ -2931,6 +3105,54 @@ function openParagraphModal({
 // UI 3：消息操作栏按钮 & 智绘姬双击气泡注入
 // ============================================================================
 
+async function deleteImageTagsForMessage(mesId) {
+    const idx = Number(mesId);
+    if (!Number.isInteger(idx) || idx < 0 || !chat[idx]) {
+        toastr.warning('未能定位到目标消息楼层。', '智绘姬·段落生图助手');
+        return 0;
+    }
+
+    const msg = chat[idx];
+    const oldMes = typeof msg.mes === 'string' ? msg.mes : '';
+    const tagCount = countImageTagsInMessage(oldMes);
+    if (tagCount <= 0) {
+        toastr.info(`第 #${idx} 楼当前没有 <image> 生图标签。`, '智绘姬·段落生图助手');
+        return 0;
+    }
+
+    const confirmed = window.confirm(
+        `确定一键删除第 #${idx} 楼的全部 ${tagCount} 个 <image> 生图标签吗？\n\n正文文字不会被改动。`,
+    );
+    if (!confirmed) return 0;
+
+    const { cleaned, removedCount } = stripImageTagsFromMessage(oldMes);
+    if (removedCount <= 0) return 0;
+
+    msg.mes = cleaned;
+    if (Array.isArray(msg.swipes) && typeof msg.swipe_id === 'number' && msg.swipes[msg.swipe_id] === oldMes) {
+        msg.swipes[msg.swipe_id] = cleaned;
+    }
+    if (msg.extra && Array.isArray(msg.extra.lockedTags)) {
+        msg.extra.lockedTags = [];
+    }
+
+    try {
+        updateMessageBlock(idx, msg);
+    } catch (err) {
+        console.warn(`[${EXTENSION_NAME}] 局部刷新消息失败:`, err);
+    }
+
+    try {
+        await saveChatConditional();
+    } catch (err) {
+        console.warn(`[${EXTENSION_NAME}] 保存聊天记录失败:`, err);
+    }
+
+    setTimeout(injectMessageButtons, 80);
+    toastr.success(`已删除第 #${idx} 楼的 ${removedCount} 个 <image> 生图标签`, '智绘姬·段落生图助手');
+    return removedCount;
+}
+
 function injectMessageButtons() {
     const settings = getSettings();
     const shouldShow = settings.enabled && settings.messageButtonEnabled;
@@ -2941,9 +3163,40 @@ function injectMessageButtons() {
         if (!extraBar) continue;
 
         const existingBtn = extraBar.querySelector('.st-chatu8-para-mes-btn');
+        const existingDelBtn = extraBar.querySelector('.st-chatu8-para-del-tags-btn');
         if (!shouldShow) {
             if (existingBtn) existingBtn.remove();
+            if (existingDelBtn) existingDelBtn.remove();
             continue;
+        }
+
+        const info = getMesInfoFromElement(mes);
+        const tagCount = info ? countImageTagsInMessage(getMessageTextSafe(info.mesId)) : 0;
+
+        if (tagCount > 0) {
+            if (existingDelBtn) {
+                existingDelBtn.title = `一键删除本楼层全部 ${tagCount} 个生图标签`;
+                existingDelBtn.dataset.tagCount = String(tagCount);
+            } else {
+                const delBtn = document.createElement('div');
+                delBtn.className = 'mes_button fa-solid fa-trash-can interactable st-chatu8-para-del-tags-btn';
+                delBtn.title = `一键删除本楼层全部 ${tagCount} 个生图标签`;
+                delBtn.dataset.tagCount = String(tagCount);
+                delBtn.setAttribute('role', 'button');
+                delBtn.setAttribute('tabindex', '0');
+
+                delBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const curInfo = getMesInfoFromElement(mes);
+                    if (!curInfo) return;
+                    deleteImageTagsForMessage(curInfo.mesId);
+                });
+
+                extraBar.prepend(delBtn);
+            }
+        } else if (existingDelBtn) {
+            existingDelBtn.remove();
         }
 
         if (existingBtn) continue;
@@ -2957,9 +3210,9 @@ function injectMessageButtons() {
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            const info = getMesInfoFromElement(mes);
-            if (!info) return;
-            openParagraphSelectorEntry({ mesId: info.mesId, mesTextEl: info.mesText });
+            const curInfo = getMesInfoFromElement(mes);
+            if (!curInfo) return;
+            openParagraphSelectorEntry({ mesId: curInfo.mesId, mesTextEl: curInfo.mesText });
         });
 
         extraBar.prepend(btn);
@@ -3063,12 +3316,16 @@ function startObservers() {
     window.addEventListener('resize', () => {
         hideSelectionBar();
         if (floatingBallEl) clampFloatingBallPosition(floatingBallEl);
+        if (llmStopPillEl?.classList.contains('is-visible')) positionLlmStopPill();
     });
+
+    initChatu8LlmAbortMonitor();
 
     eventSource.on(event_types.CHAT_CHANGED, () => {
         closeInlineParagraphSelect();
         hideSelectionBar();
         cleanupActiveJob('切换聊天');
+        clearAllChatu8LlmTracking();
         setTimeout(injectMessageButtons, 150);
     });
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (renderedId) => {

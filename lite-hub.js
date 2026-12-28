@@ -585,57 +585,6 @@ export function matchesTagSearchQuery(text, rawQuery) {
     return tokens.every((tok) => hay.includes(tok));
 }
 
-function renderTagPickerOptionsHtml(candidates, activeSet, placeholderText, filterQuery = '') {
-    const trimmed = String(filterQuery || '').trim();
-    const filtered = trimmed
-        ? candidates.filter((name) => matchesTagSearchQuery(name, trimmed))
-        : candidates;
-    const effectivePh = trimmed
-        ? (filtered.length > 0 ? `➕ 候选库匹配 ${filtered.length} 项（点选直接添加）...` : '（候选库无匹配项）')
-        : placeholderText;
-    const opts = [`<option value="">${escapeHtml(effectivePh)}</option>`];
-    for (const name of filtered) {
-        const isAdded = activeSet.has(name);
-        const label = isAdded ? `✓ ${name}（已添加）` : name;
-        opts.push(`<option value="${escapeHtml(name)}">${escapeHtml(label)}</option>`);
-    }
-    return opts.join('');
-}
-
-function renderTagQuickCandidateMatchesHtml(candidates, activeSet, itemKind = 'char', filterQuery = '') {
-    const trimmed = String(filterQuery || '').trim();
-    if (!trimmed) return '';
-    const unadded = candidates.filter((name) => !activeSet.has(name) && matchesTagSearchQuery(name, trimmed));
-    if (!unadded.length) return '';
-    const noun = itemKind === 'outfit' ? '服装' : '角色';
-    const preview = unadded.slice(0, 18);
-    const kindCls = itemKind === 'outfit' ? 'is-outfit' : '';
-    const pillsHtml = preview
-        .map(
-            (name) =>
-                `<button type="button" class="st-chatu8-lite-tag-quick-pill ${kindCls}" data-tag-quick-add="${escapeHtml(name)}" title="点击立即启用「${escapeHtml(name)}」">+ ${escapeHtml(name)}</button>`,
-        )
-        .join('');
-    const batchBtnHtml =
-        unadded.length >= 2 && unadded.length <= 50
-            ? `<button type="button" class="st-chatu8-lite-tag-quick-all" data-tag-quick-add-all="1">➕ 批量启用全部匹配 (${unadded.length})</button>`
-            : '';
-    const moreHintHtml =
-        unadded.length > preview.length
-            ? `<span class="st-chatu8-lite-muted">等共 ${unadded.length} 个未启用${noun}（也可从上方候选下拉框点选）</span>`
-            : '';
-    return `
-        <div class="st-chatu8-lite-tag-quick-head">
-            <span>候选库匹配未启用${noun}（点击直接添加）：</span>
-            ${batchBtnHtml}
-        </div>
-        <div class="st-chatu8-lite-tag-quick-list">
-            ${pillsHtml}
-            ${moreHintHtml}
-        </div>
-    `;
-}
-
 function renderTagBoxGridItemsHtml(items, itemKind = 'char', filterQuery = '') {
     const noun = itemKind === 'outfit' ? '服装' : '角色';
     if (!items.length) {
@@ -681,14 +630,55 @@ function renderTagBoxGridItemsHtml(items, itemKind = 'char', filterQuery = '') {
     return { html, matchedCount: indexed.length };
 }
 
+function renderTagMultiPickerListHtml(candidates, activeSet, itemKind = 'char', filterQuery = '') {
+    const noun = itemKind === 'outfit' ? '服装' : '角色';
+    const trimmed = String(filterQuery || '').trim();
+    const filtered = trimmed
+        ? candidates.filter((name) => matchesTagSearchQuery(name, trimmed))
+        : candidates;
+    const unaddedCount = filtered.filter((name) => !activeSet.has(name)).length;
+    const addedInFilteredCount = filtered.length - unaddedCount;
+
+    const rowsHtml = [];
+    if (trimmed && !candidates.some((name) => name === trimmed)) {
+        const alreadyCustom = activeSet.has(trimmed);
+        rowsHtml.push(`
+            <button type="button" class="st-chatu8-lite-mp-item is-custom ${alreadyCustom ? 'is-selected' : ''}" data-mp-toggle="${escapeHtml(trimmed)}">
+                <span class="st-chatu8-lite-mp-check">${alreadyCustom ? '<i class="fa-solid fa-check"></i>' : '<i class="fa-solid fa-plus"></i>'}</span>
+                <span class="st-chatu8-lite-mp-name">${alreadyCustom ? `已添加自定义：${escapeHtml(trimmed)}` : `添加自定义${noun}：「${escapeHtml(trimmed)}」`}</span>
+            </button>
+        `);
+    }
+
+    if (!filtered.length && !rowsHtml.length) {
+        rowsHtml.push(`<div class="st-chatu8-lite-mp-empty">候选库中未找到匹配${noun}</div>`);
+    } else {
+        for (const name of filtered) {
+            const isSelected = activeSet.has(name);
+            rowsHtml.push(`
+                <button type="button" class="st-chatu8-lite-mp-item ${isSelected ? 'is-selected' : ''}" data-mp-toggle="${escapeHtml(name)}" title="点击${isSelected ? '取消' : '添加'}「${escapeHtml(name)}」">
+                    <span class="st-chatu8-lite-mp-check">${isSelected ? '<i class="fa-solid fa-check"></i>' : ''}</span>
+                    <span class="st-chatu8-lite-mp-name">${escapeHtml(name)}</span>
+                </button>
+            `);
+        }
+    }
+
+    return {
+        html: rowsHtml.join(''),
+        filteredCount: filtered.length,
+        unaddedCount,
+        addedInFilteredCount,
+    };
+}
+
 function renderTagBoxEditorHtml({
     listId,
     rawValue,
     candidates,
     refreshBtnId,
     itemKind = 'char',
-    pickerPlaceholder = '➕ 从预设库点选直接添加...',
-    inputPlaceholder = '或手动输入名称回车添加...',
+    pickerPlaceholder = '➕ 点击批量选择...',
 }) {
     const items = parseEnableListItems(rawValue);
     const activeSet = new Set(items);
@@ -696,33 +686,54 @@ function renderTagBoxEditorHtml({
     const nounShort = itemKind === 'outfit' ? '服装' : '角色';
     const safeCandidatesAttr = escapeHtml(JSON.stringify(candidates));
     const gridRender = renderTagBoxGridItemsHtml(items, itemKind, '');
+    const mpRender = renderTagMultiPickerListHtml(candidates, activeSet, itemKind, '');
+    const triggerLabel = pickerPlaceholder.replace(/^➕\s*/, '').replace(/\.{3}$/, '');
 
     return `
         <div class="st-chatu8-lite-tag-editor" data-tag-editor="${escapeHtml(listId)}" data-tag-kind="${escapeHtml(itemKind)}" data-candidates="${safeCandidatesAttr}">
             <textarea data-char-bind="${escapeHtml(listId)}" data-tag-box-source="1" style="display:none;">${escapeHtml(items.join('\n'))}</textarea>
 
-            <div class="st-chatu8-lite-tag-toolbar">
-                <div class="st-chatu8-lite-tag-pick-group">
-                    <select class="st-chatu8-lite-select" data-tag-picker="${escapeHtml(listId)}" data-placeholder="${escapeHtml(pickerPlaceholder)}">
-                        ${renderTagPickerOptionsHtml(candidates, activeSet, pickerPlaceholder, '')}
-                    </select>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-char-click="${escapeHtml(refreshBtnId)}" title="刷新候选预设列表">
-                        <i class="fa-solid fa-arrows-rotate"></i>
+            <div class="st-chatu8-lite-tag-toolbar st-chatu8-lite-tag-toolbar-compact">
+                <button type="button" class="st-chatu8-lite-mp-trigger" data-mp-trigger="${escapeHtml(listId)}" aria-expanded="false">
+                    <i class="fa-solid fa-square-check"></i>
+                    <span>${escapeHtml(triggerLabel)}</span>
+                    <span class="st-chatu8-lite-mp-badge" data-mp-badge="${escapeHtml(listId)}">${items.length}/${candidates.length}</span>
+                    <i class="fa-solid fa-chevron-down st-chatu8-lite-mp-arrow"></i>
+                </button>
+                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="${escapeHtml(refreshBtnId)}" title="刷新候选预设列表">
+                    <i class="fa-solid fa-arrows-rotate"></i>
+                </button>
+            </div>
+
+            <div class="st-chatu8-lite-mp-panel" data-mp-panel="${escapeHtml(listId)}" style="display:none;">
+                <div class="st-chatu8-lite-mp-head">
+                    <input
+                        type="search"
+                        class="st-chatu8-lite-input st-chatu8-lite-mp-search"
+                        data-mp-search="${escapeHtml(listId)}"
+                        placeholder="🔍 搜索${nounShort}名（回车可快捷切换/添加自定义名）..."
+                        autocomplete="off"
+                    />
+                    <button type="button" class="st-chatu8-para-mini-btn" data-mp-select-all="${escapeHtml(listId)}" style="${mpRender.unaddedCount > 0 ? '' : 'display:none;'}">
+                        全选匹配 (${mpRender.unaddedCount})
                     </button>
+                    <button type="button" class="st-chatu8-para-mini-btn" data-mp-unselect-all="${escapeHtml(listId)}" style="${mpRender.addedInFilteredCount > 0 ? '' : 'display:none;'}">
+                        取消匹配 (${mpRender.addedInFilteredCount})
+                    </button>
+                    <button type="button" class="st-chatu8-para-btn primary st-chatu8-lite-mp-done" data-mp-done="${escapeHtml(listId)}">完成</button>
                 </div>
-                <div class="st-chatu8-lite-tag-manual-group">
-                    <input type="text" class="st-chatu8-lite-input" data-tag-input="${escapeHtml(listId)}" placeholder="${escapeHtml(inputPlaceholder)}" autocomplete="off" />
-                    <button type="button" class="st-chatu8-para-mini-btn" data-tag-add-btn="${escapeHtml(listId)}">➕ 添加</button>
+                <div class="st-chatu8-lite-mp-list" data-mp-list="${escapeHtml(listId)}">
+                    ${mpRender.html}
                 </div>
             </div>
 
-            <div class="st-chatu8-lite-tag-search-row">
+            <div class="st-chatu8-lite-tag-search-row" data-tag-search-row="${escapeHtml(listId)}" style="${items.length >= 6 ? '' : 'display:none;'}">
                 <i class="fa-solid fa-magnifying-glass st-chatu8-lite-tag-search-icon"></i>
                 <input
                     type="text"
                     class="st-chatu8-lite-input st-chatu8-lite-tag-search-input"
                     data-tag-search="${escapeHtml(listId)}"
-                    placeholder="搜索已启用${nounShort}，或输入关键词筛选候选库一键添加..."
+                    placeholder="筛选已启用的${nounShort}..."
                     autocomplete="off"
                 />
                 <button
@@ -730,17 +741,15 @@ function renderTagBoxEditorHtml({
                     class="st-chatu8-lite-tag-search-clear"
                     data-tag-search-clear="${escapeHtml(listId)}"
                     style="display:none;"
-                    title="清除搜索词"
+                    title="清除筛选"
                 >&times;</button>
             </div>
 
-            <div class="st-chatu8-lite-tag-quick-wrap" data-tag-quick-wrap="${escapeHtml(listId)}" style="display:none;"></div>
-
             <div class="st-chatu8-lite-tag-meta">
                 <span>
-                    已添加 <b data-tag-count="${escapeHtml(listId)}">${items.length}</b> ${noun}（点击格子右侧 <b>×</b> 即可移除）
+                    已添加 <b data-tag-count="${escapeHtml(listId)}">${items.length}</b> ${noun}
                     <span class="st-chatu8-lite-tag-filter-info" data-tag-filter-info="${escapeHtml(listId)}" style="display:none;"></span>
-                    <span class="st-chatu8-lite-tag-dirty-tip" data-tag-dirty="${escapeHtml(listId)}" style="display:none;">· 已修改，记得点右上角保存</span>
+                    <span class="st-chatu8-lite-tag-dirty-tip" data-tag-dirty="${escapeHtml(listId)}" style="display:none;">· 已修改，记得保存</span>
                 </span>
                 <button type="button" class="st-chatu8-lite-tag-clear-btn" data-tag-clear="${escapeHtml(listId)}" style="${items.length > 0 ? '' : 'display:none;'}">清空全部</button>
             </div>
@@ -760,6 +769,7 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
     if (!textarea) return;
 
     const searchInput = editorEl.querySelector(`[data-tag-search="${listId}"]`);
+    const searchRow = editorEl.querySelector(`[data-tag-search-row="${listId}"]`);
     const searchClearBtn = editorEl.querySelector(`[data-tag-search-clear="${listId}"]`);
     const filterQuery = searchInput ? searchInput.value || '' : '';
     const hasFilter = Boolean(filterQuery.trim());
@@ -769,6 +779,9 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
 
     const items = parseEnableListItems(textarea.value);
     const activeSet = new Set(items);
+    if (searchRow) {
+        searchRow.style.display = items.length >= 6 || hasFilter ? '' : 'none';
+    }
 
     let candidates = [];
     if (editorEl.dataset.candidates) {
@@ -785,22 +798,42 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
         gridEl.innerHTML = gridRender.html;
     }
 
-    const quickWrapEl = editorEl.querySelector(`[data-tag-quick-wrap="${listId}"]`);
-    if (quickWrapEl) {
-        const quickHtml = renderTagQuickCandidateMatchesHtml(candidates, activeSet, itemKind, filterQuery);
-        quickWrapEl.innerHTML = quickHtml;
-        quickWrapEl.style.display = quickHtml ? 'flex' : 'none';
-    }
-
     const countEl = editorEl.querySelector(`[data-tag-count="${listId}"]`);
     if (countEl) {
         countEl.textContent = String(items.length);
     }
 
+    const badgeEl = editorEl.querySelector(`[data-mp-badge="${listId}"]`);
+    if (badgeEl) {
+        badgeEl.textContent = `${items.length}/${candidates.length}`;
+    }
+
+    // 同步更新多选批量面板内勾选状态与全选按钮计数（不关闭面板、不丢失滚动与搜索词）
+    const mpListEl = editorEl.querySelector(`[data-mp-list="${listId}"]`);
+    const mpSearchEl = editorEl.querySelector(`[data-mp-search="${listId}"]`);
+    if (mpListEl) {
+        const prevScrollTop = mpListEl.scrollTop;
+        const mpQuery = mpSearchEl ? mpSearchEl.value || '' : '';
+        const mpRender = renderTagMultiPickerListHtml(candidates, activeSet, itemKind, mpQuery);
+        mpListEl.innerHTML = mpRender.html;
+        mpListEl.scrollTop = prevScrollTop;
+
+        const selAllBtn = editorEl.querySelector(`[data-mp-select-all="${listId}"]`);
+        if (selAllBtn) {
+            selAllBtn.textContent = `全选匹配 (${mpRender.unaddedCount})`;
+            selAllBtn.style.display = mpRender.unaddedCount > 0 ? '' : 'none';
+        }
+        const unselAllBtn = editorEl.querySelector(`[data-mp-unselect-all="${listId}"]`);
+        if (unselAllBtn) {
+            unselAllBtn.textContent = `取消匹配 (${mpRender.addedInFilteredCount})`;
+            unselAllBtn.style.display = mpRender.addedInFilteredCount > 0 ? '' : 'none';
+        }
+    }
+
     const filterInfoEl = editorEl.querySelector(`[data-tag-filter-info="${listId}"]`);
     if (filterInfoEl) {
         if (hasFilter) {
-            filterInfoEl.textContent = `· 搜索命中 ${gridRender.matchedCount} 项`;
+            filterInfoEl.textContent = `· 命中 ${gridRender.matchedCount} 项`;
             filterInfoEl.style.display = 'inline';
         } else {
             filterInfoEl.textContent = '';
@@ -811,13 +844,6 @@ function refreshTagBoxEditorDom(editorEl, { markDirty = false } = {}) {
     const clearBtn = editorEl.querySelector(`[data-tag-clear="${listId}"]`);
     if (clearBtn) {
         clearBtn.style.display = items.length > 0 && !hasFilter ? '' : 'none';
-    }
-
-    const pickerEl = editorEl.querySelector(`[data-tag-picker="${listId}"]`);
-    if (pickerEl) {
-        const ph = pickerEl.dataset.placeholder || '➕ 从预设库点选直接添加...';
-        pickerEl.innerHTML = renderTagPickerOptionsHtml(candidates, activeSet, ph, filterQuery);
-        pickerEl.value = '';
     }
 
     if (markDirty) {
@@ -1797,7 +1823,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.11',
+    pluginVersion = '1.4.12',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2654,7 +2680,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.11',
+    pluginVersion = '1.4.12',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2677,11 +2703,46 @@ export function openChatu8LiteHub({
     let charLiveSyncTimer = null;
     let naiLiveSyncTimer = null;
 
+    const UI_MODE_STORAGE_KEY = 'chatu8_lite_ui_mode';
+    let uiMode = 'simple';
+    try {
+        const savedMode = localStorage.getItem(UI_MODE_STORAGE_KEY);
+        if (savedMode === 'full' || savedMode === 'simple') uiMode = savedMode;
+    } catch {
+        uiMode = 'simple';
+    }
+    const getFoldOpenAttr = () => (uiMode === 'full' ? 'open' : '');
+    const wrapOverflowMenu = (innerButtonsHtml, title = '更多预设操作') => `
+        <div class="st-chatu8-lite-more">
+            <button type="button" class="st-chatu8-para-mini-btn st-chatu8-lite-more-trigger" data-action="toggle-more-menu" aria-expanded="false" title="${escapeHtml(title)}">
+                <i class="fa-solid fa-ellipsis"></i>
+            </button>
+            <div class="st-chatu8-lite-more-panel">
+                ${innerButtonsHtml}
+            </div>
+        </div>
+    `;
+
     // 跨页图片缓存批量管理持久状态（翻页绝不丢失已选勾选项）
+    const GALLERY_CHAR_MAP_KEY = 'st_chatu8_lite_gallery_charmap_v1';
+    let savedCharMap = {};
+    try {
+        const parsed = JSON.parse(localStorage.getItem(GALLERY_CHAR_MAP_KEY) || '{}');
+        if (parsed && typeof parsed === 'object') savedCharMap = parsed;
+    } catch {
+        savedCharMap = {};
+    }
+
     const cacheViewState = {
         allItems: [],
         loadedOnce: false,
         selectedUuids: new Set(),
+        viewMode: 'byChar',    // 'byChar' | 'all'
+        charSearch: '',
+        expandedChar: null,    // 当前展开的角色卡名
+        selectMode: false,     // 顶部「选择」模式：可在角色卡行直接勾选整张角色卡
+        md5ToCharMap: savedCharMap,
+        scanningChats: false,
         timeFilter: 'all',     // 'all' | 'today' | 'older3d' | 'older7d' | 'older30d'
         statusFilter: 'all',   // 'all' | 'drafts' | 'active' | 'video' | 'db' | 'server'
         pageSize: 24,
@@ -2722,6 +2783,7 @@ export function openChatu8LiteHub({
 
     const modal = document.createElement('div');
     modal.className = 'st-chatu8-para-modal st-chatu8-lite-modal';
+    modal.dataset.uiMode = uiMode;
 
     modal.innerHTML = `
         <div class="st-chatu8-para-modal-header st-chatu8-lite-header">
@@ -2730,9 +2792,13 @@ export function openChatu8LiteHub({
                     <span>🎨 智绘姬·NAI 极简前端</span>
                     <span class="st-chatu8-para-ver-pill">v${escapeHtml(pluginVersion)}</span>
                 </span>
-                <span class="st-chatu8-para-modal-subtitle">仅保留 NovelAI 绘图 · 角色 · LLM · 正则核心设置</span>
+                <span class="st-chatu8-para-modal-subtitle st-chatu8-lite-header-sub">仅保留 NovelAI 绘图 · 角色 · LLM · 正则核心设置</span>
             </div>
             <div class="st-chatu8-para-modal-header-actions">
+                <div class="st-chatu8-lite-mode-switch" role="group" aria-label="界面密度切换" title="简洁模式收起低频选项；完整模式一键展开全部设置（零功能丢失）">
+                    <button type="button" class="st-chatu8-lite-mode-btn ${uiMode === 'simple' ? 'active' : ''}" data-set-ui-mode="simple">简洁</button>
+                    <button type="button" class="st-chatu8-lite-mode-btn ${uiMode === 'full' ? 'active' : ''}" data-set-ui-mode="full">完整</button>
+                </div>
                 <button type="button" class="st-chatu8-para-mini-btn" data-role="lite-refresh" title="重新从智绘姬读取最新状态">
                     <i class="fa-solid fa-arrows-rotate"></i>
                     <span>同步</span>
@@ -2790,8 +2856,69 @@ export function openChatu8LiteHub({
         overlay.remove();
     };
 
+    const closeAllMoreMenus = (exceptMenu = null) => {
+        modal.querySelectorAll('.st-chatu8-lite-more.is-open').forEach((menu) => {
+            if (exceptMenu && menu === exceptMenu) return;
+            menu.classList.remove('is-open');
+            menu.querySelector('[data-action="toggle-more-menu"]')?.setAttribute('aria-expanded', 'false');
+        });
+    };
+
+    const syncUiMode = (nextMode) => {
+        uiMode = nextMode === 'full' ? 'full' : 'simple';
+        modal.dataset.uiMode = uiMode;
+        try {
+            localStorage.setItem(UI_MODE_STORAGE_KEY, uiMode);
+        } catch {
+            // ignore storage errors
+        }
+        modal.querySelectorAll('[data-set-ui-mode]').forEach((b) => {
+            b.classList.toggle('active', b.dataset.setUiMode === uiMode);
+        });
+        closeAllMoreMenus();
+        const openAll = uiMode === 'full';
+        bodyEl.querySelectorAll('details.st-chatu8-lite-fold').forEach((det) => {
+            det.open = openAll;
+        });
+    };
+
+    modal.querySelectorAll('[data-set-ui-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            syncUiMode(btn.dataset.setUiMode);
+        });
+    });
+
+    // 统一委托处理全部「⋯」更多操作浮层菜单
+    modal.addEventListener('click', (e) => {
+        const trigger = e.target.closest('[data-action="toggle-more-menu"]');
+        if (trigger) {
+            e.preventDefault();
+            e.stopPropagation();
+            const menu = trigger.closest('.st-chatu8-lite-more');
+            if (!menu) return;
+            const willOpen = !menu.classList.contains('is-open');
+            closeAllMoreMenus(menu);
+            menu.classList.toggle('is-open', willOpen);
+            trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+            return;
+        }
+        const inMenuBtn = e.target.closest('.st-chatu8-lite-more-panel button');
+        if (inMenuBtn) {
+            // 让原按钮自身的 click 正常触发后再收起菜单
+            setTimeout(() => closeAllMoreMenus(), 0);
+            return;
+        }
+        if (!e.target.closest('.st-chatu8-lite-more')) {
+            closeAllMoreMenus();
+        }
+    });
+
     const onKeyDown = (e) => {
         if (e.key === 'Escape') {
+            if (modal.querySelector('.st-chatu8-lite-more.is-open')) {
+                closeAllMoreMenus();
+                return;
+            }
             const lb = document.querySelector('.st-chatu8-lite-lightbox');
             if (lb) {
                 lb.remove();
@@ -3011,53 +3138,61 @@ export function openChatu8LiteHub({
                 <div class="st-chatu8-lite-card-head">
                     <div>
                         <div class="st-chatu8-lite-card-title">📦 一键导出脱敏配置包（不含任何密钥）</div>
-                        <div class="st-chatu8-lite-card-desc">用于配置备份或分享：四层递归扫描自动剥离 NAI Token、LLM API Key、Bearer Header 与 Vertex 凭据</div>
+                        <div class="st-chatu8-lite-card-desc">自动剥离全部密钥、Token 与 Vertex 凭据，默认携带压缩后的角色/服装封面图</div>
                     </div>
                 </div>
 
-                <div class="st-chatu8-para-options-grid" style="padding:8px 0;">
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-exp-mod="nai" checked />
-                        <span>包含 NAI 参数与画风串预设</span>
-                    </label>
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-exp-mod="character" checked />
-                        <span>包含角色外貌与服装预设库</span>
-                    </label>
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-exp-mod="llm" checked />
-                        <span>包含 LLM 上下文提示词预设</span>
-                    </label>
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-exp-mod="regex" checked />
-                        <span>包含正则过滤与插图显示设置</span>
-                    </label>
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-exp-mod="para" checked />
-                        <span>包含段落生图助手配置</span>
-                    </label>
-                    <label class="st-chatu8-para-option" style="grid-column: 1 / -1;">
-                        <input type="checkbox" data-exp-opt="scrubCustomUrls" />
-                        <span>同时清空自定义反代/LLM 接口网址（私人自建反代建议勾选；公共接口可不勾选以保留接口地址）</span>
-                    </label>
-                </div>
-
-                <div class="st-chatu8-lite-field" style="margin-bottom:6px;">
-                    <label>预览立绘导出策略（每个角色/服装仅导出当前选中的那 1 张封面图，默认轻量缩略压缩）</label>
-                    <select class="st-chatu8-lite-select" data-exp-opt="previewImageMode">
-                        <option value="compressed" selected>🪶 轻量缩略预览图（默认推荐 · 体积缩小约 95%，够清晰看立绘样子）</option>
-                        <option value="original">🖼️ 无损高清原图（保留原分辨率，角色多时配置包体积较大）</option>
-                        <option value="none">🚫 不导出任何预览图（仅导出纯文本设定，体积最小）</option>
-                    </select>
-                </div>
-
-                <div class="st-chatu8-lite-secret-row" style="margin-top:6px;">
-                    <input type="text" class="st-chatu8-lite-input" data-field="exp-note" placeholder="可选：添加配置备注说明（例如：国漫风 NAI4.5 预设 + 角色立绘与服装）" />
+                <div class="st-chatu8-lite-secret-row" style="margin-top:8px;">
+                    <input type="text" class="st-chatu8-lite-input" data-field="exp-note" placeholder="可选：配置备注（例如：国漫风 NAI4.5 + 角色立绘）" />
                     <button type="button" class="st-chatu8-para-btn cancel" data-action="do-export-share">
                         <i class="fa-solid fa-box-archive"></i>
-                        <span>导出脱敏配置包 (.json)</span>
+                        <span>导出脱敏包</span>
                     </button>
                 </div>
+
+                <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>⚙️ 高级导出选项</span>
+                        <span class="st-chatu8-lite-fold-hint">模块筛选 · 图片压缩 · 地址脱敏</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-para-options-grid" style="padding:4px 0;">
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-exp-mod="nai" checked />
+                                <span>包含 NAI 参数与画风串预设</span>
+                            </label>
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-exp-mod="character" checked />
+                                <span>包含角色外貌与服装预设库</span>
+                            </label>
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-exp-mod="llm" checked />
+                                <span>包含 LLM 上下文提示词预设</span>
+                            </label>
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-exp-mod="regex" checked />
+                                <span>包含正则过滤与插图显示设置</span>
+                            </label>
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-exp-mod="para" checked />
+                                <span>包含段落生图助手配置</span>
+                            </label>
+                            <label class="st-chatu8-para-option" style="grid-column: 1 / -1;">
+                                <input type="checkbox" data-exp-opt="scrubCustomUrls" />
+                                <span>同时清空自定义反代/LLM 接口网址</span>
+                            </label>
+                        </div>
+
+                        <div class="st-chatu8-lite-field" style="margin-top:6px;">
+                            <label>预览立绘导出策略</label>
+                            <select class="st-chatu8-lite-select" data-exp-opt="previewImageMode">
+                                <option value="compressed" selected>🪶 轻量缩略预览图（默认推荐 · 体积缩小约 95%）</option>
+                                <option value="original">🖼️ 无损高清原图（角色多时体积较大）</option>
+                                <option value="none">🚫 不导出任何预览图（仅纯文本）</option>
+                            </select>
+                        </div>
+                    </div>
+                </details>
             </div>
 
             <div class="st-chatu8-lite-card">
@@ -3690,83 +3825,92 @@ export function openChatu8LiteHub({
             ` : ''}
 
             <div class="st-chatu8-lite-card">
-                <div class="st-chatu8-lite-card-title">🔑 NovelAI 连接与配置档案</div>
-                <div class="st-chatu8-lite-grid-2" style="margin-top:8px;">
-                    <div class="st-chatu8-lite-field full-span">
-                        <div class="st-chatu8-lite-row-between" style="margin-bottom:2px;">
-                            <label>NovelAI API 密钥（<code>pst-...</code>）</label>
-                            <button type="button" class="st-chatu8-lite-quota-btn" data-action="check-nai-quota" title="查询 Anlas 点数余额与 V5 额度">
-                                <i class="fa-solid fa-arrows-rotate"></i>
-                                <span>查询额度</span>
-                            </button>
+                <div class="st-chatu8-lite-row-between">
+                    <div class="st-chatu8-lite-card-title">📊 额度与连接状态</div>
+                    <button type="button" class="st-chatu8-lite-quota-btn" data-action="check-nai-quota" title="查询 Anlas 点数余额与 V5 额度">
+                        <i class="fa-solid fa-arrows-rotate"></i>
+                        <span>查询额度</span>
+                    </button>
+                </div>
+                <div class="st-chatu8-lite-quota-card" data-role="lite-nai-quota-panel" style="${snap.quota.visible ? '' : 'display:none;'}">
+                    <div class="st-chatu8-lite-quota-header">
+                        <div class="st-chatu8-lite-quota-tier">
+                            <i class="fa-solid fa-gem st-chatu8-lite-quota-gem"></i>
+                            <span class="st-chatu8-lite-quota-tier-name" data-quota-field="tierName">${escapeHtml(snap.quota.tierName)}</span>
+                            <span class="st-chatu8-lite-quota-badge ${snap.quota.isWarnStatus ? 'is-warn' : 'is-valid'}" data-quota-field="statusBadge">${escapeHtml(snap.quota.statusText)}</span>
                         </div>
-                        <div class="st-chatu8-lite-secret-row">
-                            <input type="password" class="st-chatu8-lite-input" data-nai-bind="novelaiApi" value="${escapeHtml(snap.apiKey)}" placeholder="pst-..." autocomplete="off" />
-                            <button type="button" class="st-chatu8-para-mini-btn" data-action="toggle-pwd-bind" data-target="novelaiApi">显示</button>
+                        <div class="st-chatu8-lite-quota-time" data-quota-field="refreshTime" title="最近查询时间">${escapeHtml(snap.quota.refreshTime)}</div>
+                    </div>
+                    <div class="st-chatu8-lite-quota-v5" data-quota-field="v5Section" style="${snap.quota.v5Visible ? '' : 'display:none;'}">
+                        <div class="st-chatu8-lite-quota-v5-head">
+                            <span class="st-chatu8-lite-quota-label"><i class="fa-solid fa-bolt"></i> V5 模型额度</span>
+                            <span class="st-chatu8-lite-quota-val">
+                                <strong data-quota-field="v5Percent">${escapeHtml(snap.quota.v5Percent)}</strong>%
+                                <span class="st-chatu8-lite-quota-sub" data-quota-field="v5Refill">${escapeHtml(snap.quota.v5Refill)}</span>
+                            </span>
                         </div>
-                        <div class="st-chatu8-lite-quota-card" data-role="lite-nai-quota-panel" style="${snap.quota.visible ? '' : 'display:none;'}">
-                            <div class="st-chatu8-lite-quota-header">
-                                <div class="st-chatu8-lite-quota-tier">
-                                    <i class="fa-solid fa-gem st-chatu8-lite-quota-gem"></i>
-                                    <span class="st-chatu8-lite-quota-tier-name" data-quota-field="tierName">${escapeHtml(snap.quota.tierName)}</span>
-                                    <span class="st-chatu8-lite-quota-badge ${snap.quota.isWarnStatus ? 'is-warn' : 'is-valid'}" data-quota-field="statusBadge">${escapeHtml(snap.quota.statusText)}</span>
-                                </div>
-                                <div class="st-chatu8-lite-quota-time" data-quota-field="refreshTime" title="最近查询时间">${escapeHtml(snap.quota.refreshTime)}</div>
-                            </div>
-                            <div class="st-chatu8-lite-quota-v5" data-quota-field="v5Section" style="${snap.quota.v5Visible ? '' : 'display:none;'}">
-                                <div class="st-chatu8-lite-quota-v5-head">
-                                    <span class="st-chatu8-lite-quota-label"><i class="fa-solid fa-bolt"></i> V5 模型额度</span>
-                                    <span class="st-chatu8-lite-quota-val">
-                                        <strong data-quota-field="v5Percent">${escapeHtml(snap.quota.v5Percent)}</strong>%
-                                        <span class="st-chatu8-lite-quota-sub" data-quota-field="v5Refill">${escapeHtml(snap.quota.v5Refill)}</span>
-                                    </span>
-                                </div>
-                                <div class="st-chatu8-lite-quota-track">
-                                    <div class="st-chatu8-lite-quota-bar" data-quota-field="v5Bar" style="width:${escapeHtml(snap.quota.v5Width)};${snap.quota.v5BarBg ? `background:${escapeHtml(snap.quota.v5BarBg)};` : ''}"></div>
-                                </div>
-                            </div>
-                            <div class="st-chatu8-lite-quota-anlas">
-                                <div class="st-chatu8-lite-quota-anlas-main">
-                                    <span class="st-chatu8-lite-quota-label"><i class="fa-solid fa-coins"></i> Anlas 点数余额</span>
-                                    <span class="st-chatu8-lite-quota-anlas-total" data-quota-field="anlasTotal">${escapeHtml(snap.quota.anlasTotal)}</span>
-                                </div>
-                                <div class="st-chatu8-lite-quota-anlas-sub">
-                                    <span data-quota-field="anlasFixed" title="本月订阅包含的固定点数">${escapeHtml(snap.quota.anlasFixed)}</span>
-                                    <span class="st-chatu8-lite-quota-sep">|</span>
-                                    <span data-quota-field="anlasPurchased" title="额外充值购买的永久点数">${escapeHtml(snap.quota.anlasPurchased)}</span>
-                                </div>
-                            </div>
+                        <div class="st-chatu8-lite-quota-track">
+                            <div class="st-chatu8-lite-quota-bar" data-quota-field="v5Bar" style="width:${escapeHtml(snap.quota.v5Width)};${snap.quota.v5BarBg ? `background:${escapeHtml(snap.quota.v5BarBg)};` : ''}"></div>
                         </div>
                     </div>
-
-                    <div class="st-chatu8-lite-field">
-                        <label>连接站点</label>
-                        <select class="st-chatu8-lite-select" data-nai-bind="novelaisite">
-                            ${renderOptionsHtml(snap.site, '官方站点')}
-                        </select>
-                    </div>
-
-                    <div class="st-chatu8-lite-field">
-                        <label>自定义反代地址（仅切到其他站点时生效）</label>
-                        <input type="text" class="st-chatu8-lite-input" data-nai-bind="novelaiOtherSite" value="${escapeHtml(snap.otherSite)}" placeholder="留空则使用官方接口" />
-                    </div>
-
-                    <div class="st-chatu8-lite-field full-span">
-                        <label>NAI 整体配置档案</label>
-                        <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
-                            <select class="st-chatu8-lite-select" data-nai-bind="novelai_profile_id">
-                                ${renderOptionsHtml(snap.profile, '默认配置')}
-                            </select>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="novelai_profile_load" data-skip-flush="1" title="读取所选档案">读取</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="novelai_profile_save" title="保存到当前档案">保存</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="novelai_profile_new" data-skip-flush="1" title="新建档案">新建</button>
+                    <div class="st-chatu8-lite-quota-anlas">
+                        <div class="st-chatu8-lite-quota-anlas-main">
+                            <span class="st-chatu8-lite-quota-label"><i class="fa-solid fa-coins"></i> Anlas 点数余额</span>
+                            <span class="st-chatu8-lite-quota-anlas-total" data-quota-field="anlasTotal">${escapeHtml(snap.quota.anlasTotal)}</span>
+                        </div>
+                        <div class="st-chatu8-lite-quota-anlas-sub">
+                            <span data-quota-field="anlasFixed" title="本月订阅包含的固定点数">${escapeHtml(snap.quota.anlasFixed)}</span>
+                            <span class="st-chatu8-lite-quota-sep">|</span>
+                            <span data-quota-field="anlasPurchased" title="额外充值购买的永久点数">${escapeHtml(snap.quota.anlasPurchased)}</span>
                         </div>
                     </div>
                 </div>
+
+                <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>🔑 连接密钥、站点与配置档案</span>
+                        <span class="st-chatu8-lite-fold-hint">${snap.apiKey ? '已填密钥 ✓' : '未填密钥'}</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-lite-grid-2">
+                            <div class="st-chatu8-lite-field full-span">
+                                <label>NovelAI API 密钥（<code>pst-...</code>）</label>
+                                <div class="st-chatu8-lite-secret-row">
+                                    <input type="password" class="st-chatu8-lite-input" data-nai-bind="novelaiApi" value="${escapeHtml(snap.apiKey)}" placeholder="pst-..." autocomplete="off" />
+                                    <button type="button" class="st-chatu8-para-mini-btn" data-action="toggle-pwd-bind" data-target="novelaiApi">显示</button>
+                                </div>
+                            </div>
+
+                            <div class="st-chatu8-lite-field">
+                                <label>连接站点</label>
+                                <select class="st-chatu8-lite-select" data-nai-bind="novelaisite">
+                                    ${renderOptionsHtml(snap.site, '官方站点')}
+                                </select>
+                            </div>
+
+                            <div class="st-chatu8-lite-field">
+                                <label>自定义反代地址</label>
+                                <input type="text" class="st-chatu8-lite-input" data-nai-bind="novelaiOtherSite" value="${escapeHtml(snap.otherSite)}" placeholder="留空则使用官方接口" />
+                            </div>
+
+                            <div class="st-chatu8-lite-field full-span">
+                                <label>NAI 整体配置档案</label>
+                                <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                                    <select class="st-chatu8-lite-select" data-nai-bind="novelai_profile_id">
+                                        ${renderOptionsHtml(snap.profile, '默认配置')}
+                                    </select>
+                                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="novelai_profile_load" data-skip-flush="1" title="读取所选档案">读取</button>
+                                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="novelai_profile_save" title="保存到当前档案">保存</button>
+                                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="novelai_profile_new" data-skip-flush="1" title="新建档案">新建</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </div>
 
             <div class="st-chatu8-lite-card">
-                <div class="st-chatu8-lite-card-title">🖼️ 模型、分辨率与采样参数</div>
+                <div class="st-chatu8-lite-card-title">🖼️ 模型与尺寸</div>
                 <div class="st-chatu8-lite-grid-2" style="margin-top:8px;">
                     <div class="st-chatu8-lite-field full-span">
                         <label>生成模型（Model）</label>
@@ -3777,7 +3921,7 @@ export function openChatu8LiteHub({
 
                     ${isV5Full ? `
                         <div class="st-chatu8-lite-field full-span">
-                            <label>V5 质量与算力档位（省流档调用官方 14 步蒸馏模型，省约 42% V5 额度）</label>
+                            <label>V5 质量档位</label>
                             <div class="st-chatu8-lite-effort-group" role="group" aria-label="V5 质量与算力档位">
                                 <button type="button" class="st-chatu8-lite-effort-btn is-high ${v5Effort === 'high' ? 'active' : ''}" data-v5-effort="high">
                                     <i class="fa-solid fa-gem"></i>
@@ -3792,7 +3936,7 @@ export function openChatu8LiteHub({
                     ` : ''}
 
                     <div class="st-chatu8-lite-field full-span">
-                        <label>常用免点数标准尺寸快捷选择（宽 × 高）</label>
+                        <label>标准尺寸（宽 × 高）</label>
                         <div class="st-chatu8-lite-size-chips">
                             <button type="button" class="st-chatu8-para-mini-btn ${snap.width == 832 && snap.height == 1216 ? 'chip-active' : ''}" data-size-preset="832x1216">📱 竖图 832×1216</button>
                             <button type="button" class="st-chatu8-para-mini-btn ${snap.width == 1216 && snap.height == 832 ? 'chip-active' : ''}" data-size-preset="1216x832">🖥️ 横图 1216×832</button>
@@ -3802,123 +3946,143 @@ export function openChatu8LiteHub({
                             <input type="number" class="st-chatu8-lite-input size-num" data-nai-bind="novelai_height" value="${escapeHtml(snap.height)}" step="64" min="256" max="2048" title="高度" />
                         </div>
                     </div>
+                </div>
 
-                    <div class="st-chatu8-lite-field">
-                        <label>${isV5MediumLocked ? '步数（省流档已锁定 14 步）' : '步数（Steps，推荐 23~28）'}</label>
-                        <input type="number" class="st-chatu8-lite-input" data-nai-bind="novelai_steps" value="${escapeHtml(isV5MediumLocked ? '14' : snap.steps)}" min="1" max="50" ${isV5MediumLocked ? 'disabled title="Medium（省流）档位已锁定为 14 步"' : ''} />
-                    </div>
+                <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>⚙️ 进阶采样参数与开关</span>
+                        <span class="st-chatu8-lite-fold-hint">${escapeHtml(isV5MediumLocked ? '14步' : `${snap.steps}步`)} · CFG ${escapeHtml(snap.scale)}</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-lite-grid-2">
+                            <div class="st-chatu8-lite-field">
+                                <label>${isV5MediumLocked ? '步数（省流档已锁定 14 步）' : '步数（Steps，推荐 23~28）'}</label>
+                                <input type="number" class="st-chatu8-lite-input" data-nai-bind="novelai_steps" value="${escapeHtml(isV5MediumLocked ? '14' : snap.steps)}" min="1" max="50" ${isV5MediumLocked ? 'disabled title="Medium（省流）档位已锁定为 14 步"' : ''} />
+                            </div>
 
-                    <div class="st-chatu8-lite-field">
-                        <label>引导系数（CFG Scale） / Rescale</label>
-                        <div class="st-chatu8-lite-secret-row">
-                            <input type="number" class="st-chatu8-lite-input" data-nai-bind="nai3Scale" value="${escapeHtml(snap.scale)}" step="0.1" min="1" max="15" title="Prompt Guidance (Scale)" />
-                            <input type="number" class="st-chatu8-lite-input" data-nai-bind="cfg_rescale" value="${escapeHtml(snap.cfgRescale)}" step="0.05" min="0" max="1" title="${isV5MediumLocked ? 'Medium（省流）档位不支持 CFG Rescale' : 'CFG Rescale'}" ${isV5MediumLocked ? 'disabled' : ''} />
+                            <div class="st-chatu8-lite-field">
+                                <label>引导系数（CFG Scale） / Rescale</label>
+                                <div class="st-chatu8-lite-secret-row">
+                                    <input type="number" class="st-chatu8-lite-input" data-nai-bind="nai3Scale" value="${escapeHtml(snap.scale)}" step="0.1" min="1" max="15" title="Prompt Guidance (Scale)" />
+                                    <input type="number" class="st-chatu8-lite-input" data-nai-bind="cfg_rescale" value="${escapeHtml(snap.cfgRescale)}" step="0.05" min="0" max="1" title="${isV5MediumLocked ? 'Medium（省流）档位不支持 CFG Rescale' : 'CFG Rescale'}" ${isV5MediumLocked ? 'disabled' : ''} />
+                                </div>
+                            </div>
+
+                            <div class="st-chatu8-lite-field">
+                                <label>${isV5MediumLocked ? '采样器（省流档已锁定 Euler Ancestral）' : '采样器（Sampler）'}</label>
+                                <select class="st-chatu8-lite-select" data-nai-bind="novelai_sampler" ${isV5MediumLocked ? 'disabled title="Medium（省流）档位已锁定 Euler Ancestral 采样器"' : ''}>
+                                    ${renderOptionsHtml(
+                                        isV5MediumLocked && Array.isArray(snap.sampler?.options) && snap.sampler.options.length > 0
+                                            ? {
+                                                value: 'k_euler_ancestral',
+                                                options: snap.sampler.options.map((opt) => ({
+                                                    ...opt,
+                                                    selected: opt.value === 'k_euler_ancestral',
+                                                })),
+                                            }
+                                            : snap.sampler,
+                                        'k_euler_ancestral'
+                                    )}
+                                </select>
+                            </div>
+
+                            <div class="st-chatu8-lite-field">
+                                <label>${isV5 ? 'V5 噪点调度表' : '噪点调度表（Noise Schedule）'}</label>
+                                <select class="st-chatu8-lite-select" data-nai-bind="${isV5 ? 'novelai_v5_schedule' : 'Schedule'}">
+                                    ${renderOptionsHtml(isV5 ? snap.v5Schedule : snap.schedule, 'karras')}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="st-chatu8-para-options-grid" style="margin-top:8px;padding:8px 10px;">
+                            ${!isV5 ? `
+                                <label class="st-chatu8-para-option">
+                                    <input type="checkbox" data-nai-bind="nai3Variety" ${snap.variety ? 'checked' : ''} />
+                                    <span>开启多样性（Variety+）</span>
+                                </label>
+                            ` : ''}
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-nai-bind="AI_use_coords" ${snap.aiCoords ? 'checked' : ''} />
+                                <span>启用 V4/V5 多角色 AI 自动站位坐标</span>
+                            </label>
+                            ${isV3 ? `
+                                <label class="st-chatu8-para-option">
+                                    <input type="checkbox" data-nai-bind="sm" ${snap.sm ? 'checked' : ''} />
+                                    <span>SMEA（仅 V3）</span>
+                                </label>
+                                <label class="st-chatu8-para-option">
+                                    <input type="checkbox" data-nai-bind="dyn" ${snap.dyn ? 'checked' : ''} />
+                                    <span>SMEA DYN（仅 V3）</span>
+                                </label>
+                            ` : ''}
                         </div>
                     </div>
-
-                    <div class="st-chatu8-lite-field">
-                        <label>${isV5MediumLocked ? '采样器（省流档已锁定 Euler Ancestral）' : '采样器（Sampler）'}</label>
-                        <select class="st-chatu8-lite-select" data-nai-bind="novelai_sampler" ${isV5MediumLocked ? 'disabled title="Medium（省流）档位已锁定 Euler Ancestral 采样器"' : ''}>
-                            ${renderOptionsHtml(
-                                isV5MediumLocked && Array.isArray(snap.sampler?.options) && snap.sampler.options.length > 0
-                                    ? {
-                                        value: 'k_euler_ancestral',
-                                        options: snap.sampler.options.map((opt) => ({
-                                            ...opt,
-                                            selected: opt.value === 'k_euler_ancestral',
-                                        })),
-                                    }
-                                    : snap.sampler,
-                                'k_euler_ancestral'
-                            )}
-                        </select>
-                    </div>
-
-                    <div class="st-chatu8-lite-field">
-                        <label>${isV5 ? 'V5 噪点调度表' : '噪点调度表（Noise Schedule）'}</label>
-                        <select class="st-chatu8-lite-select" data-nai-bind="${isV5 ? 'novelai_v5_schedule' : 'Schedule'}">
-                            ${renderOptionsHtml(isV5 ? snap.v5Schedule : snap.schedule, 'karras')}
-                        </select>
-                    </div>
-                </div>
-
-                <div class="st-chatu8-para-options-grid" style="margin-top:8px;padding:8px 10px;">
-                    ${!isV5 ? `
-                        <label class="st-chatu8-para-option">
-                            <input type="checkbox" data-nai-bind="nai3Variety" ${snap.variety ? 'checked' : ''} />
-                            <span>开启多样性（Variety+）</span>
-                        </label>
-                    ` : ''}
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-nai-bind="AI_use_coords" ${snap.aiCoords ? 'checked' : ''} />
-                        <span>启用 V4/V5 多角色 AI 自动站位坐标</span>
-                    </label>
-                    ${isV3 ? `
-                        <label class="st-chatu8-para-option">
-                            <input type="checkbox" data-nai-bind="sm" ${snap.sm ? 'checked' : ''} />
-                            <span>SMEA（仅 V3）</span>
-                        </label>
-                        <label class="st-chatu8-para-option">
-                            <input type="checkbox" data-nai-bind="dyn" ${snap.dyn ? 'checked' : ''} />
-                            <span>SMEA DYN（仅 V3）</span>
-                        </label>
-                    ` : ''}
-                </div>
+                </details>
             </div>
 
             <div class="st-chatu8-lite-card">
                 <div class="st-chatu8-lite-row-between">
-                    <div class="st-chatu8-lite-card-title">🖌️ 画师串预设 &amp; 固定正负面提示词</div>
+                    <div class="st-chatu8-lite-card-title">🖌️ 画师串预设</div>
                     <label class="st-chatu8-para-option">
                         <input type="checkbox" data-nai-bind="presetParamsAutoLoad_novelai" ${snap.autoLoadPresetParams ? 'checked' : ''} />
-                        <span>切预设时同步加载参数</span>
+                        <span>切预设同步参数</span>
                     </label>
                 </div>
 
-                <div class="st-chatu8-lite-secret-row" style="margin:8px 0;flex-wrap:wrap;">
-                    <select class="st-chatu8-lite-select" data-nai-bind="yusheid_novelai" data-rerender-on-change="1" style="flex:1 1 180px;">
+                <div class="st-chatu8-lite-toolbar-row" style="margin:8px 0 0;">
+                    <select class="st-chatu8-lite-select" data-nai-bind="yusheid_novelai" data-rerender-on-change="1" style="flex:1 1 160px;">
                         ${renderOptionsHtml(snap.stylePreset, '默认画风预设')}
                     </select>
-                    <button type="button" class="st-chatu8-para-btn primary" data-nai-click="st_chatu8_tishici_update_style_novelai" style="padding:5px 12px;font-size:12.5px;" title="修改画师串会自动实时存入当前预设，也可点此手动确认保存">💾 保存预设</button>
+                    <button type="button" class="st-chatu8-para-btn primary" data-nai-click="st_chatu8_tishici_update_style_novelai" style="padding:5px 12px;font-size:12.5px;" title="保存当前画师串预设">💾 保存</button>
                     <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_visual_select_novelai" data-skip-flush="1" title="打开可视化画师串预设面板">🖼️ 可视化</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_new_novelai" data-skip-flush="1">新建</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_save_style_novelai">另存为</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_rename_novelai" data-skip-flush="1">重命名</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_import_novelai" data-skip-flush="1">导入</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_export_current_novelai" data-skip-flush="1">导出当前</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_export_all_novelai" data-skip-flush="1">导出全部</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_delete_style_novelai" data-skip-flush="1">删除</button>
+                    ${wrapOverflowMenu(`
+                        <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_new_novelai" data-skip-flush="1">新建</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_save_style_novelai">另存为</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_rename_novelai" data-skip-flush="1">重命名</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_import_novelai" data-skip-flush="1">导入</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_export_current_novelai" data-skip-flush="1">导出当前</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-nai-click="st_chatu8_tishici_export_all_novelai" data-skip-flush="1">导出全部</button>
+                        <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-nai-click="st_chatu8_tishici_delete_style_novelai" data-skip-flush="1">删除</button>
+                    `, '更多画师串操作')}
                 </div>
 
-                <div class="st-chatu8-lite-field">
-                    <label>前置固定正面提示词（画师串 / 画风权重串，自动拼在最前）</label>
-                    <textarea class="st-chatu8-para-demand-input" rows="3" data-nai-bind="fixedPrompt_novelai" placeholder="例如：1.2::artist:xxx::, masterpiece, very aesthetic...">${escapeHtml(snap.fixedPos)}</textarea>
-                </div>
+                <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>📝 固定正负面提示词明细</span>
+                        <span class="st-chatu8-lite-fold-hint">前置 · 后置 · 负面 · 质量词</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-lite-field">
+                            <label>前置固定正面提示词</label>
+                            <textarea class="st-chatu8-para-demand-input" rows="3" data-nai-bind="fixedPrompt_novelai" placeholder="例如：1.2::artist:xxx::, masterpiece, very aesthetic...">${escapeHtml(snap.fixedPos)}</textarea>
+                        </div>
 
-                <div class="st-chatu8-lite-field" style="margin-top:8px;">
-                    <label>后置固定正面提示词（质量词 / 光影氛围串，自动拼在末尾）</label>
-                    <textarea class="st-chatu8-para-demand-input" rows="2" data-nai-bind="fixedPrompt_end_novelai" placeholder="例如：best quality, absurdres, depth of field...">${escapeHtml(snap.fixedEnd)}</textarea>
-                </div>
+                        <div class="st-chatu8-lite-field" style="margin-top:8px;">
+                            <label>后置固定正面提示词</label>
+                            <textarea class="st-chatu8-para-demand-input" rows="2" data-nai-bind="fixedPrompt_end_novelai" placeholder="例如：best quality, absurdres, depth of field...">${escapeHtml(snap.fixedEnd)}</textarea>
+                        </div>
 
-                <div class="st-chatu8-lite-field" style="margin-top:8px;">
-                    <label>固定负面提示词（Negative Prompt / 避雷词）</label>
-                    <textarea class="st-chatu8-para-demand-input" rows="3" data-nai-bind="negativePrompt_novelai" placeholder="例如：lowres, bad anatomy, bad hands, worst quality...">${escapeHtml(snap.neg)}</textarea>
-                </div>
+                        <div class="st-chatu8-lite-field" style="margin-top:8px;">
+                            <label>固定负面提示词</label>
+                            <textarea class="st-chatu8-para-demand-input" rows="3" data-nai-bind="negativePrompt_novelai" placeholder="例如：lowres, bad anatomy, bad hands, worst quality...">${escapeHtml(snap.neg)}</textarea>
+                        </div>
 
-                <div class="st-chatu8-lite-grid-2" style="margin-top:8px;">
-                    <div class="st-chatu8-lite-field">
-                        <label>官方正面质量词自动追加</label>
-                        <select class="st-chatu8-lite-select" data-nai-bind="AQT_novelai">
-                            ${renderOptionsHtml(snap.aqt, '无')}
-                        </select>
+                        <div class="st-chatu8-lite-grid-2" style="margin-top:8px;">
+                            <div class="st-chatu8-lite-field">
+                                <label>官方正面质量词</label>
+                                <select class="st-chatu8-lite-select" data-nai-bind="AQT_novelai">
+                                    ${renderOptionsHtml(snap.aqt, '无')}
+                                </select>
+                            </div>
+                            <div class="st-chatu8-lite-field">
+                                <label>官方负面质量词</label>
+                                <select class="st-chatu8-lite-select" data-nai-bind="UCP_novelai">
+                                    ${renderOptionsHtml(snap.ucp, '无')}
+                                </select>
+                            </div>
+                        </div>
                     </div>
-                    <div class="st-chatu8-lite-field">
-                        <label>官方负面质量词预设</label>
-                        <select class="st-chatu8-lite-select" data-nai-bind="UCP_novelai">
-                            ${renderOptionsHtml(snap.ucp, '无')}
-                        </select>
-                    </div>
-                </div>
+                </details>
             </div>
         `;
 
@@ -4441,28 +4605,30 @@ export function openChatu8LiteHub({
 
             ${currentCharSubTab === 'char' ? `
                 <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                    <div class="st-chatu8-lite-toolbar-row">
                         ${(snap.charPreset?.options?.length || 0) > 6 ? `
-                            <input type="search" class="st-chatu8-lite-input" data-preset-filter-for="character_preset_id" placeholder="🔍 搜索角色预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
+                            <input type="search" class="st-chatu8-lite-input" data-preset-filter-for="character_preset_id" placeholder="🔍 搜索角色..." style="flex:0 1 150px;min-width:115px;" autocomplete="off" />
                         ` : ''}
-                        <select class="st-chatu8-lite-select" data-char-bind="character_preset_id" data-rerender-on-change="1" style="flex:1 1 180px;">
+                        <select class="st-chatu8-lite-select" data-char-bind="character_preset_id" data-rerender-on-change="1" style="flex:1 1 160px;">
                             ${renderOptionsHtml(snap.charPreset, '暂无角色预设')}
                         </select>
-                        <button type="button" class="st-chatu8-para-btn primary" data-char-click="character_update" style="padding:6px 12px;font-size:12.5px;">💾 保存角色</button>
+                        <button type="button" class="st-chatu8-para-btn primary" data-char-click="character_update" style="padding:6px 12px;font-size:12.5px;">💾 保存</button>
                         <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_visual_select" data-skip-flush="1" title="打开可视化角色卡片选择">🖼️ 可视化</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_new" data-skip-flush="1">新建</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_save_as">另存为</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_rename">重命名</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_import" data-skip-flush="1">导入</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_export">导出当前</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_export_all">导出全部</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_delete" data-skip-flush="1">删除</button>
+                        ${wrapOverflowMenu(`
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_new" data-skip-flush="1">新建</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_save_as">另存为</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_rename">重命名</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_import" data-skip-flush="1">导入</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_export">导出当前</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_export_all">导出全部</button>
+                            <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-char-click="character_delete" data-skip-flush="1">删除</button>
+                        `, '更多角色预设操作')}
                     </div>
                 </div>
 
                 <!-- 角色预览图 & 手动生图专区 -->
                 <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">🖼️ 角色预览图 &amp; 手动生图测试</div>
+                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">🖼️ 角色预览图</div>
                     <div class="st-chatu8-lite-photo-layout">
                         <div class="st-chatu8-lite-photo-col">
                             <div class="st-chatu8-lite-photo-box" data-role="lite-char-photo-zoom" title="点击全屏查看 / 左右滑动切换多张预览图">
@@ -4496,10 +4662,6 @@ export function openChatu8LiteHub({
                         </div>
 
                         <div class="st-chatu8-lite-photo-prompt-col">
-                            <div class="st-chatu8-lite-field">
-                                <label>用于生成角色预览图的提示词（可点下方「生成图片提示词」自动组合后手刷预览立绘）</label>
-                                <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="char_photo_prompt" placeholder="输入用于生成角色图片的提示词...">${escapeHtml(snap.charPhotoPrompt)}</textarea>
-                            </div>
                             <div class="st-chatu8-lite-photo-gen-btns">
                                 <button type="button" class="st-chatu8-para-btn primary" data-char-async-btn="char_photo_generate" style="padding:7px 13px;font-size:12.5px;">
                                     <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -4509,96 +4671,65 @@ export function openChatu8LiteHub({
                                     <i class="fa-solid fa-lightbulb"></i>
                                     <span>生成图片提示词</span>
                                 </button>
-                                <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="char_photo_modify_character_prompt" title="用 AI 根据需求修改下方角色外貌提示词">
-                                    <i class="fa-solid fa-pen-to-square"></i>
-                                    <span>修改角色提示词</span>
-                                </button>
-                                <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="char_photo_character_data" title="从上下文提取生成角色外貌数据">
-                                    <i class="fa-solid fa-database"></i>
-                                    <span>角色数据</span>
-                                </button>
-                                <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="char_photo_prompt_translate" title="将提示词翻译为英文 Tag">
-                                    <i class="fa-solid fa-language"></i>
-                                    <span>翻译</span>
-                                </button>
                             </div>
-                            <div class="st-chatu8-lite-field" style="margin-top:4px;">
-                                <label>当前图片补充说明（可选，勾选「发送图片」时附带）</label>
-                                <input type="text" class="st-chatu8-lite-input" data-char-bind="char_photo_description" value="${escapeHtml(snap.charPhotoDesc)}" placeholder="可选：给多模态模型的图片说明" />
-                            </div>
+                            <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                                <summary class="st-chatu8-lite-fold-summary">
+                                    <span>✨ 预览图提示词 &amp; AI 工具</span>
+                                    <span class="st-chatu8-lite-fold-hint">修改 · 提取 · 翻译</span>
+                                </summary>
+                                <div class="st-chatu8-lite-fold-body">
+                                    <div class="st-chatu8-lite-field">
+                                        <label>预览图提示词</label>
+                                        <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="char_photo_prompt" placeholder="输入用于生成角色图片的提示词...">${escapeHtml(snap.charPhotoPrompt)}</textarea>
+                                    </div>
+                                    <div class="st-chatu8-lite-photo-gen-btns" style="margin-top:6px;">
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="char_photo_modify_character_prompt" title="用 AI 根据需求修改下方角色外貌提示词">
+                                            <i class="fa-solid fa-pen-to-square"></i>
+                                            <span>修改角色提示词</span>
+                                        </button>
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="char_photo_character_data" title="从上下文提取生成角色外貌数据">
+                                            <i class="fa-solid fa-database"></i>
+                                            <span>角色数据</span>
+                                        </button>
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="char_photo_prompt_translate" title="将提示词翻译为英文 Tag">
+                                            <i class="fa-solid fa-language"></i>
+                                            <span>翻译</span>
+                                        </button>
+                                    </div>
+                                    <div class="st-chatu8-lite-field" style="margin-top:6px;">
+                                        <label>图片补充说明（可选）</label>
+                                        <input type="text" class="st-chatu8-lite-input" data-char-bind="char_photo_description" value="${escapeHtml(snap.charPhotoDesc)}" placeholder="可选：给多模态模型的图片说明" />
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                     </div>
                 </div>
 
                 <!-- 角色外貌正背面完整字段 -->
                 <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">📝 角色外貌详细设定（正面 &amp; 背面完整字段）</div>
+                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">📝 角色基础设定</div>
                     <div class="st-chatu8-lite-grid-2">
                         <div class="st-chatu8-lite-field">
-                            <label>角色中文名 / 识别名</label>
+                            <label>角色中文名</label>
                             <input type="text" class="st-chatu8-lite-input" data-char-bind="char_nameCN" value="${escapeHtml(snap.charNameCN)}" placeholder="例如：穆宁雪" />
                         </div>
                         <div class="st-chatu8-lite-field">
-                            <label>角色英文名 / Danbooru 标签（可选）</label>
+                            <label>英文名 / 标签</label>
                             <input type="text" class="st-chatu8-lite-input" data-char-bind="char_nameEN" value="${escapeHtml(snap.charNameEN)}" placeholder="例如：1girl, solo" />
                         </div>
                         <div class="st-chatu8-lite-field full-span">
-                            <label>角色特征（给 AI 识别角色身份、体型与标志性气质）</label>
+                            <label>角色特征</label>
                             <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_characterTraits" placeholder="角色的身份、年龄感、标志性特征...">${escapeHtml(snap.charTraits)}</textarea>
                         </div>
 
-                        <div class="st-chatu8-lite-field">
+                        <div class="st-chatu8-lite-field full-span">
                             <label>五官外貌（正面）</label>
                             <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_facialFeatures" placeholder="发色、瞳色、正面刘海与脸部特征...">${escapeHtml(snap.charFace)}</textarea>
                         </div>
-                        <div class="st-chatu8-lite-field">
-                            <label>五官外貌（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_facialFeaturesBack" placeholder="后脑发型、马尾/披发背影、发饰背面...">${escapeHtml(snap.charFaceBack)}</textarea>
-                        </div>
-
-                        <div class="st-chatu8-lite-field">
-                            <label>上半身 SFW（正面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodySFW" placeholder="上半身正面体型/默认常服...">${escapeHtml(snap.charUpperSFW)}</textarea>
-                        </div>
-                        <div class="st-chatu8-lite-field">
-                            <label>上半身 SFW（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodySFWBack" placeholder="上半身背面特征/披风/露背或后背服装细节...">${escapeHtml(snap.charUpperSFWBack)}</textarea>
-                        </div>
-
-                        <div class="st-chatu8-lite-field">
-                            <label>全身 SFW（正面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodySFW" placeholder="全身/下半身正面补充特征...">${escapeHtml(snap.charFullSFW)}</textarea>
-                        </div>
-                        <div class="st-chatu8-lite-field">
-                            <label>全身 SFW（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodySFWBack" placeholder="全身/下半身背面补充特征...">${escapeHtml(snap.charFullSFWBack)}</textarea>
-                        </div>
-
-                        <div class="st-chatu8-lite-field">
-                            <label>上半身 NSFW（正面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodyNSFW">${escapeHtml(snap.charUpperNSFW)}</textarea>
-                        </div>
-                        <div class="st-chatu8-lite-field">
-                            <label>上半身 NSFW（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodyNSFWBack">${escapeHtml(snap.charUpperNSFWBack)}</textarea>
-                        </div>
-
-                        <div class="st-chatu8-lite-field">
-                            <label>全身 NSFW（正面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodyNSFW">${escapeHtml(snap.charFullNSFW)}</textarea>
-                        </div>
-                        <div class="st-chatu8-lite-field">
-                            <label>全身 NSFW（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodyNSFWBack">${escapeHtml(snap.charFullNSFWBack)}</textarea>
-                        </div>
 
                         <div class="st-chatu8-lite-field full-span">
-                            <label>角色专属负面提示词（可选，防止画错特征）</label>
-                            <input type="text" class="st-chatu8-lite-input" data-char-bind="char_negative" value="${escapeHtml(snap.charNeg)}" placeholder="例如：short hair, glasses..." />
-                        </div>
-
-                        <div class="st-chatu8-lite-field full-span">
-                            <label>角色关联多套服装列表（点选即添加为服装格子，点右侧 × 移除）</label>
+                            <label>关联服装</label>
                             ${renderTagBoxEditorHtml({
                                 listId: 'char_outfit_list',
                                 rawValue: snap.charOutfitList,
@@ -4610,33 +4741,91 @@ export function openChatu8LiteHub({
                             })}
                         </div>
                     </div>
+
+                    <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                        <summary class="st-chatu8-lite-fold-summary">
+                            <span>🧩 身体 / 背面 / NSFW / 专属负面</span>
+                            <span class="st-chatu8-lite-fold-hint">完整 10 个扩展槽位</span>
+                        </summary>
+                        <div class="st-chatu8-lite-fold-body">
+                            <div class="st-chatu8-lite-grid-2">
+                                <div class="st-chatu8-lite-field full-span">
+                                    <label>五官外貌（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_facialFeaturesBack" placeholder="后脑发型、马尾/披发背影、发饰背面...">${escapeHtml(snap.charFaceBack)}</textarea>
+                                </div>
+
+                                <div class="st-chatu8-lite-field">
+                                    <label>上半身 SFW（正面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodySFW" placeholder="上半身正面体型/默认常服...">${escapeHtml(snap.charUpperSFW)}</textarea>
+                                </div>
+                                <div class="st-chatu8-lite-field">
+                                    <label>上半身 SFW（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodySFWBack" placeholder="上半身背面特征/披风/后背细节...">${escapeHtml(snap.charUpperSFWBack)}</textarea>
+                                </div>
+
+                                <div class="st-chatu8-lite-field">
+                                    <label>全身 SFW（正面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodySFW" placeholder="全身/下半身正面补充特征...">${escapeHtml(snap.charFullSFW)}</textarea>
+                                </div>
+                                <div class="st-chatu8-lite-field">
+                                    <label>全身 SFW（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodySFWBack" placeholder="全身/下半身背面补充特征...">${escapeHtml(snap.charFullSFWBack)}</textarea>
+                                </div>
+
+                                <div class="st-chatu8-lite-field">
+                                    <label>上半身 NSFW（正面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodyNSFW">${escapeHtml(snap.charUpperNSFW)}</textarea>
+                                </div>
+                                <div class="st-chatu8-lite-field">
+                                    <label>上半身 NSFW（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_upperBodyNSFWBack">${escapeHtml(snap.charUpperNSFWBack)}</textarea>
+                                </div>
+
+                                <div class="st-chatu8-lite-field">
+                                    <label>全身 NSFW（正面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodyNSFW">${escapeHtml(snap.charFullNSFW)}</textarea>
+                                </div>
+                                <div class="st-chatu8-lite-field">
+                                    <label>全身 NSFW（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="2" data-char-bind="char_fullBodyNSFWBack">${escapeHtml(snap.charFullNSFWBack)}</textarea>
+                                </div>
+
+                                <div class="st-chatu8-lite-field full-span">
+                                    <label>角色专属负面提示词</label>
+                                    <input type="text" class="st-chatu8-lite-input" data-char-bind="char_negative" value="${escapeHtml(snap.charNeg)}" placeholder="例如：short hair, glasses..." />
+                                </div>
+                            </div>
+                        </div>
+                    </details>
                 </div>
             ` : ''}
 
             ${currentCharSubTab === 'outfit' ? `
                 <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                    <div class="st-chatu8-lite-toolbar-row">
                         ${(snap.outfitPreset?.options?.length || 0) > 6 ? `
-                            <input type="search" class="st-chatu8-lite-input" data-preset-filter-for="outfit_preset_id" placeholder="🔍 搜索服装预设..." style="flex:0 1 165px;min-width:125px;" autocomplete="off" />
+                            <input type="search" class="st-chatu8-lite-input" data-preset-filter-for="outfit_preset_id" placeholder="🔍 搜索服装..." style="flex:0 1 150px;min-width:115px;" autocomplete="off" />
                         ` : ''}
-                        <select class="st-chatu8-lite-select" data-char-bind="outfit_preset_id" data-rerender-on-change="1" style="flex:1 1 180px;">
+                        <select class="st-chatu8-lite-select" data-char-bind="outfit_preset_id" data-rerender-on-change="1" style="flex:1 1 160px;">
                             ${renderOptionsHtml(snap.outfitPreset, '暂无服装预设')}
                         </select>
-                        <button type="button" class="st-chatu8-para-btn primary" data-char-click="outfit_update" style="padding:6px 12px;font-size:12.5px;">💾 保存服装</button>
+                        <button type="button" class="st-chatu8-para-btn primary" data-char-click="outfit_update" style="padding:6px 12px;font-size:12.5px;">💾 保存</button>
                         <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_visual_select" data-skip-flush="1" title="打开可视化服装选择">🖼️ 可视化</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_new" data-skip-flush="1">新建</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_save_as">另存为</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_rename">重命名</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_import" data-skip-flush="1">导入</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_export">导出当前</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_export_all">导出全部</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_delete" data-skip-flush="1">删除</button>
+                        ${wrapOverflowMenu(`
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_new" data-skip-flush="1">新建</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_save_as">另存为</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_rename">重命名</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_import" data-skip-flush="1">导入</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_export">导出当前</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_export_all">导出全部</button>
+                            <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-char-click="outfit_delete" data-skip-flush="1">删除</button>
+                        `, '更多服装预设操作')}
                     </div>
                 </div>
 
                 <!-- 服装预览图 & 手动生图专区 -->
                 <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">🖼️ 服装预览图 &amp; 手动生图测试</div>
+                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">🖼️ 服装预览图</div>
                     <div class="st-chatu8-lite-photo-layout">
                         <div class="st-chatu8-lite-photo-col">
                             <div class="st-chatu8-lite-photo-box" data-role="lite-outfit-photo-zoom" title="点击全屏查看 / 左右滑动切换多张预览图">
@@ -4670,10 +4859,6 @@ export function openChatu8LiteHub({
                         </div>
 
                         <div class="st-chatu8-lite-photo-prompt-col">
-                            <div class="st-chatu8-lite-field">
-                                <label>用于生成服装预览图的提示词</label>
-                                <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_photo_prompt" placeholder="输入用于生成服装图片的提示词...">${escapeHtml(snap.outfitPhotoPrompt)}</textarea>
-                            </div>
                             <div class="st-chatu8-lite-photo-gen-btns">
                                 <button type="button" class="st-chatu8-para-btn primary" data-char-async-btn="outfit_photo_generate" style="padding:7px 13px;font-size:12.5px;">
                                     <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -4683,50 +4868,74 @@ export function openChatu8LiteHub({
                                     <i class="fa-solid fa-lightbulb"></i>
                                     <span>生成图片提示词</span>
                                 </button>
-                                <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="outfit_photo_modify_prompt" title="用 AI 修改下方服装提示词">
-                                    <i class="fa-solid fa-pen-to-square"></i>
-                                    <span>修改服装提示词</span>
-                                </button>
-                                <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="outfit_photo_prompt_translate" title="将提示词翻译为英文 Tag">
-                                    <i class="fa-solid fa-language"></i>
-                                    <span>翻译</span>
-                                </button>
                             </div>
+                            <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                                <summary class="st-chatu8-lite-fold-summary">
+                                    <span>✨ 预览图提示词 &amp; AI 工具</span>
+                                    <span class="st-chatu8-lite-fold-hint">修改 · 翻译</span>
+                                </summary>
+                                <div class="st-chatu8-lite-fold-body">
+                                    <div class="st-chatu8-lite-field">
+                                        <label>服装预览图提示词</label>
+                                        <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_photo_prompt" placeholder="输入用于生成服装图片的提示词...">${escapeHtml(snap.outfitPhotoPrompt)}</textarea>
+                                    </div>
+                                    <div class="st-chatu8-lite-photo-gen-btns" style="margin-top:6px;">
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="outfit_photo_modify_prompt" title="用 AI 修改下方服装提示词">
+                                            <i class="fa-solid fa-pen-to-square"></i>
+                                            <span>修改服装提示词</span>
+                                        </button>
+                                        <button type="button" class="st-chatu8-para-mini-btn" data-char-async-btn="outfit_photo_prompt_translate" title="将提示词翻译为英文 Tag">
+                                            <i class="fa-solid fa-language"></i>
+                                            <span>翻译</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                     </div>
                 </div>
 
                 <!-- 服装正背面完整字段 -->
                 <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">👗 服装标签设定（正面 &amp; 背面完整字段）</div>
+                    <div class="st-chatu8-lite-card-title" style="margin-bottom:8px;">👗 服装基础设定</div>
                     <div class="st-chatu8-lite-grid-2">
                         <div class="st-chatu8-lite-field">
-                            <label>服装中文名（例如：<code>【斗3】娜儿|服装02</code>）</label>
+                            <label>服装中文名</label>
                             <input type="text" class="st-chatu8-lite-input" data-char-bind="outfit_nameCN" value="${escapeHtml(snap.outfitNameCN)}" />
                         </div>
                         <div class="st-chatu8-lite-field">
-                            <label>服装英文名 / 穿着场景说明（可选）</label>
+                            <label>英文名 / 场景说明</label>
                             <input type="text" class="st-chatu8-lite-input" data-char-bind="outfit_nameEN" value="${escapeHtml(snap.outfitNameEN)}" />
                         </div>
 
                         <div class="st-chatu8-lite-field">
-                            <label>服装 · 上半身（正面）</label>
+                            <label>上半身（正面）</label>
                             <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_upperBody" placeholder="上半身正面服装标签...">${escapeHtml(snap.outfitUpper)}</textarea>
                         </div>
                         <div class="st-chatu8-lite-field">
-                            <label>服装 · 上半身（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_upperBodyBack" placeholder="上半身背面服装细节标签...">${escapeHtml(snap.outfitUpperBack)}</textarea>
-                        </div>
-
-                        <div class="st-chatu8-lite-field">
-                            <label>服装 · 全身（正面）</label>
+                            <label>全身（正面）</label>
                             <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_fullBody" placeholder="裙装/裤装/鞋袜等全身正面标签...">${escapeHtml(snap.outfitFull)}</textarea>
                         </div>
-                        <div class="st-chatu8-lite-field">
-                            <label>服装 · 全身（背面）</label>
-                            <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_fullBodyBack" placeholder="裙摆背面/披风下摆/鞋袜背面等全身背面标签...">${escapeHtml(snap.outfitFullBack)}</textarea>
-                        </div>
                     </div>
+
+                    <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                        <summary class="st-chatu8-lite-fold-summary">
+                            <span>🔙 背面服装细节</span>
+                            <span class="st-chatu8-lite-fold-hint">上半身背面 · 全身背面</span>
+                        </summary>
+                        <div class="st-chatu8-lite-fold-body">
+                            <div class="st-chatu8-lite-grid-2">
+                                <div class="st-chatu8-lite-field">
+                                    <label>上半身（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_upperBodyBack" placeholder="上半身背面服装细节标签...">${escapeHtml(snap.outfitUpperBack)}</textarea>
+                                </div>
+                                <div class="st-chatu8-lite-field">
+                                    <label>全身（背面）</label>
+                                    <textarea class="st-chatu8-para-demand-input" rows="3" data-char-bind="outfit_fullBodyBack" placeholder="裙摆背面/披风下摆/鞋袜背面等标签...">${escapeHtml(snap.outfitFullBack)}</textarea>
+                                </div>
+                            </div>
+                        </div>
+                    </details>
                 </div>
             ` : ''}
 
@@ -4734,12 +4943,14 @@ export function openChatu8LiteHub({
                 <div class="st-chatu8-lite-card">
                     <div class="st-chatu8-lite-row-between">
                         <div class="st-chatu8-lite-card-title">✅ 当前卡/聊天启用角色名单</div>
-                        <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_new" data-skip-flush="1">新建</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_save_as">另存为</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_rename">重命名</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_delete" data-skip-flush="1">删除方案</button>
-                            <button type="button" class="st-chatu8-para-btn primary" data-char-click="character_enable_update" style="padding:5px 12px;font-size:12.5px;">💾 保存启用名单</button>
+                        <div class="st-chatu8-lite-toolbar-row">
+                            <button type="button" class="st-chatu8-para-btn primary" data-char-click="character_enable_update" style="padding:5px 12px;font-size:12.5px;">💾 保存</button>
+                            ${wrapOverflowMenu(`
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_new" data-skip-flush="1">新建</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_save_as">另存为</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_enable_rename">重命名</button>
+                                <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-char-click="character_enable_delete" data-skip-flush="1">删除方案</button>
+                            `, '更多方案操作')}
                         </div>
                     </div>
 
@@ -5319,34 +5530,117 @@ export function openChatu8LiteHub({
                 await commitItems(current);
             };
 
-            // 1. 从下拉框点选后立即变成格子
-            const pickerEl = editorEl.querySelector(`[data-tag-picker="${listId}"]`);
-            pickerEl?.addEventListener('change', async () => {
-                const picked = (pickerEl.value || '').trim();
-                pickerEl.value = '';
-                if (!picked) return;
-                await appendNames(picked);
-            });
+            // 1. 常驻多选批量点选面板（点一个不关闭，可连续点选 / 搜索 / 一键全选匹配）
+            const mpTrigger = editorEl.querySelector(`[data-mp-trigger="${listId}"]`);
+            const mpPanel = editorEl.querySelector(`[data-mp-panel="${listId}"]`);
+            const mpSearch = editorEl.querySelector(`[data-mp-search="${listId}"]`);
+            const mpList = editorEl.querySelector(`[data-mp-list="${listId}"]`);
+            const mpSelectAll = editorEl.querySelector(`[data-mp-select-all="${listId}"]`);
+            const mpUnselectAll = editorEl.querySelector(`[data-mp-unselect-all="${listId}"]`);
+            const mpDone = editorEl.querySelector(`[data-mp-done="${listId}"]`);
 
-            // 2. 手动输入名称（回车或点添加按钮，支持一次粘贴多行）
-            const manualInput = editorEl.querySelector(`[data-tag-input="${listId}"]`);
-            const manualAddBtn = editorEl.querySelector(`[data-tag-add-btn="${listId}"]`);
-            const triggerManualAdd = async () => {
-                if (!manualInput) return;
-                const val = manualInput.value;
-                if (!val.trim()) return;
-                manualInput.value = '';
-                await appendNames(val);
+            const getCandidates = () => {
+                try {
+                    return JSON.parse(editorEl.dataset.candidates || '[]');
+                } catch {
+                    return [];
+                }
             };
-            manualAddBtn?.addEventListener('click', triggerManualAdd);
-            manualInput?.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
+
+            const setMpOpen = (open) => {
+                if (!mpPanel || !mpTrigger) return;
+                mpPanel.style.display = open ? 'flex' : 'none';
+                mpTrigger.classList.toggle('is-open', open);
+                mpTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+                if (open) {
+                    refreshTagBoxEditorDom(editorEl);
+                }
+            };
+
+            mpTrigger?.addEventListener('click', () => {
+                const isOpen = mpPanel?.style.display !== 'none';
+                setMpOpen(!isOpen);
+            });
+            mpDone?.addEventListener('click', () => setMpOpen(false));
+
+            let mpComposing = false;
+            mpSearch?.addEventListener('compositionstart', () => { mpComposing = true; });
+            mpSearch?.addEventListener('compositionend', () => {
+                mpComposing = false;
+                refreshTagBoxEditorDom(editorEl);
+            });
+            mpSearch?.addEventListener('input', () => {
+                refreshTagBoxEditorDom(editorEl);
+            });
+            mpSearch?.addEventListener('search', () => {
+                refreshTagBoxEditorDom(editorEl);
+            });
+            mpSearch?.addEventListener('keydown', async (e) => {
+                if (e.key === 'Escape') {
                     e.preventDefault();
-                    triggerManualAdd();
+                    e.stopPropagation();
+                    if (mpSearch.value) {
+                        mpSearch.value = '';
+                        refreshTagBoxEditorDom(editorEl);
+                    } else {
+                        setMpOpen(false);
+                    }
+                    return;
+                }
+                if (e.key === 'Enter' && !mpComposing && !e.isComposing) {
+                    e.preventDefault();
+                    const kw = (mpSearch.value || '').trim();
+                    if (!kw) return;
+                    const candidates = getCandidates();
+                    const matched = candidates.filter((name) => matchesTagSearchQuery(name, kw));
+                    // 精确匹配/唯一命中/无匹配时直接加入并保持面板打开
+                    if (candidates.includes(kw)) {
+                        await appendNames(kw);
+                    } else if (matched.length === 1) {
+                        await appendNames(matched[0]);
+                    } else if (matched.length === 0) {
+                        mpSearch.value = '';
+                        await appendNames(kw);
+                    }
                 }
             });
 
-            // 2.5 实时搜索过滤已启用格子 + 筛选候选库快速添加
+            mpList?.addEventListener('click', async (e) => {
+                const itemBtn = e.target.closest('[data-mp-toggle]');
+                if (!itemBtn) return;
+                const name = itemBtn.dataset.mpToggle || '';
+                if (!name) return;
+                const current = parseEnableListItems(textarea.value);
+                const idx = current.indexOf(name);
+                if (idx >= 0) {
+                    current.splice(idx, 1);
+                } else {
+                    current.push(name);
+                }
+                await commitItems(current);
+            });
+
+            mpSelectAll?.addEventListener('click', async () => {
+                const candidates = getCandidates();
+                const q = mpSearch ? mpSearch.value || '' : '';
+                const matched = candidates.filter((name) => matchesTagSearchQuery(name, q));
+                if (matched.length) {
+                    await appendNames(matched.join('\n'));
+                }
+            });
+
+            mpUnselectAll?.addEventListener('click', async () => {
+                const candidates = getCandidates();
+                const q = mpSearch ? mpSearch.value || '' : '';
+                const matchedSet = new Set(candidates.filter((name) => matchesTagSearchQuery(name, q)));
+                const current = parseEnableListItems(textarea.value);
+                const next = current.filter((name) => !matchedSet.has(name));
+                if (next.length !== current.length) {
+                    await commitItems(next);
+                }
+            });
+
+            // 2. 筛选已启用格子（条目 >= 6 时自动显示）
             const searchInput = editorEl.querySelector(`[data-tag-search="${listId}"]`);
             const searchClearBtn = editorEl.querySelector(`[data-tag-search-clear="${listId}"]`);
             searchInput?.addEventListener('input', () => {
@@ -5365,31 +5659,6 @@ export function openChatu8LiteHub({
                 searchInput.value = '';
                 refreshTagBoxEditorDom(editorEl);
                 searchInput.focus();
-            });
-
-            const quickWrapEl = editorEl.querySelector(`[data-tag-quick-wrap="${listId}"]`);
-            quickWrapEl?.addEventListener('click', async (e) => {
-                const singleBtn = e.target.closest('[data-tag-quick-add]');
-                if (singleBtn) {
-                    const picked = singleBtn.dataset.tagQuickAdd || '';
-                    if (picked) await appendNames(picked);
-                    return;
-                }
-                const allBtn = e.target.closest('[data-tag-quick-add-all]');
-                if (allBtn) {
-                    let candidates = [];
-                    try {
-                        candidates = JSON.parse(editorEl.dataset.candidates || '[]');
-                    } catch {
-                        candidates = [];
-                    }
-                    const q = searchInput ? searchInput.value || '' : '';
-                    const activeSet = new Set(parseEnableListItems(textarea.value));
-                    const matched = candidates.filter((name) => !activeSet.has(name) && matchesTagSearchQuery(name, q));
-                    if (matched.length) {
-                        await appendNames(matched.join('\n'));
-                    }
-                }
             });
 
             // 3. 点击格子右侧 × 立即删除对应项（事件委托，带筛选时仍按真实索引精准删除）
@@ -5537,29 +5806,31 @@ export function openChatu8LiteHub({
         bodyEl.innerHTML = `
             <div class="st-chatu8-lite-card">
                 <div class="st-chatu8-lite-row-between">
-                    <div class="st-chatu8-lite-card-title">🔌 LLM 接口连接与模型</div>
-                    <button type="button" class="st-chatu8-para-btn primary" data-llm-click="ch-save_llm_profile_button" style="padding:5px 12px;font-size:12.5px;">💾 保存当前连接</button>
+                    <div class="st-chatu8-lite-card-title">🔌 LLM 接口连接</div>
+                    <button type="button" class="st-chatu8-para-btn primary" data-llm-click="ch-save_llm_profile_button" style="padding:5px 12px;font-size:12.5px;">💾 保存</button>
                 </div>
 
-                <div class="st-chatu8-lite-secret-row" style="margin:8px 0;flex-wrap:wrap;">
-                    <select class="st-chatu8-lite-select" data-llm-bind="ch-llm_profile_select" data-rerender-on-change="1" style="flex:1 1 180px;">
+                <div class="st-chatu8-lite-toolbar-row" style="margin:8px 0;">
+                    <select class="st-chatu8-lite-select" data-llm-bind="ch-llm_profile_select" data-rerender-on-change="1" style="flex:1 1 160px;">
                         ${renderOptionsHtml(snap.profile, '默认 LLM 档案')}
                     </select>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-new_llm_profile_button" data-skip-flush="1">新建</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-rename_llm_profile_button">重命名</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-import_llm_profile_button" data-skip-flush="1">导入</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-export_llm_profile_button">导出</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-delete_llm_profile_button" data-skip-flush="1">删除</button>
+                    ${wrapOverflowMenu(`
+                        <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-new_llm_profile_button" data-skip-flush="1">新建</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-rename_llm_profile_button">重命名</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-import_llm_profile_button" data-skip-flush="1">导入</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-export_llm_profile_button">导出</button>
+                        <button type="button" class="st-chatu8-para-mini-btn danger-mini" data-llm-click="ch-delete_llm_profile_button" data-skip-flush="1">删除</button>
+                    `, '更多 LLM 档案操作')}
                 </div>
 
                 <div class="st-chatu8-lite-grid-2">
                     <div class="st-chatu8-lite-field full-span">
-                        <label>API 地址（Base URL，OpenAI 兼容格式）</label>
+                        <label>API 地址</label>
                         <input type="text" class="st-chatu8-lite-input" data-llm-bind="ch-llm_api_url" value="${escapeHtml(snap.url)}" placeholder="https://.../v1" />
                     </div>
 
                     <div class="st-chatu8-lite-field full-span">
-                        <label>API 密钥（API Key）</label>
+                        <label>API 密钥</label>
                         <div class="st-chatu8-lite-secret-row">
                             <input type="password" class="st-chatu8-lite-input" data-llm-bind="ch-llm_api_key" value="${escapeHtml(snap.apiKey)}" placeholder="sk-..." autocomplete="off" />
                             <button type="button" class="st-chatu8-para-mini-btn" data-action="toggle-llm-pwd">显示</button>
@@ -5567,28 +5838,21 @@ export function openChatu8LiteHub({
                     </div>
 
                     <div class="st-chatu8-lite-field">
-                        <label>模型名称（可直接手填或右侧拉取选择）</label>
+                        <label>模型名称</label>
                         <input type="text" class="st-chatu8-lite-input" data-llm-bind="ch-llm_model_input" value="${escapeHtml(snap.modelInput)}" placeholder="例如 claude-sonnet-4-5" />
                     </div>
 
                     <div class="st-chatu8-lite-field">
-                        <label>从接口拉取的模型列表</label>
+                        <label>拉取模型列表</label>
                         <div class="st-chatu8-lite-secret-row">
                             <select class="st-chatu8-lite-select" data-llm-bind="ch-llm_model_select" data-rerender-on-change="1">
                                 ${renderOptionsHtml(snap.modelSelect, '点右侧获取列表')}
                             </select>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-llm_fetch_models_button" data-wait-ms="1200">🔄 获取模型</button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-llm_fetch_models_button" data-wait-ms="1200">🔄 获取</button>
                         </div>
                     </div>
 
-                    <div class="st-chatu8-lite-field">
-                        <label>思考强度（Reasoning Effort，非推理模型选默认/空）</label>
-                        <select class="st-chatu8-lite-select" data-llm-bind="ch-llm_reasoning_effort">
-                            ${renderOptionsHtml(snap.reasoning, '默认')}
-                        </select>
-                    </div>
-
-                    <div class="st-chatu8-lite-field" style="justify-content:flex-end;">
+                    <div class="st-chatu8-lite-field full-span">
                         <button type="button" class="st-chatu8-para-btn cancel" data-llm-click="ch-llm_test_button" style="width:100%;">
                             <i class="fa-solid fa-bolt"></i>
                             <span>发送测试请求验证连接</span>
@@ -5596,40 +5860,63 @@ export function openChatu8LiteHub({
                     </div>
                 </div>
 
-                <div class="st-chatu8-para-options-grid" style="margin-top:8px;padding:8px 10px;">
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-llm-bind="ch-llm_stream" ${snap.stream ? 'checked' : ''} />
-                        <span>启用流式传输（Stream，防超时断连）</span>
-                    </label>
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-llm-bind="ch-llm_bypass_proxy" ${snap.bypassProxy ? 'checked' : ''} />
-                        <span>浏览器直连（不走酒馆后端代理）</span>
-                    </label>
-                </div>
+                <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>⚙️ 连接进阶参数</span>
+                        <span class="st-chatu8-lite-fold-hint">思考强度 · 流式 · 浏览器直连</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-lite-field" style="margin-bottom:8px;">
+                            <label>思考强度（Reasoning Effort）</label>
+                            <select class="st-chatu8-lite-select" data-llm-bind="ch-llm_reasoning_effort">
+                                ${renderOptionsHtml(snap.reasoning, '默认')}
+                            </select>
+                        </div>
+                        <div class="st-chatu8-para-options-grid" style="padding:4px 2px;">
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-llm-bind="ch-llm_stream" ${snap.stream ? 'checked' : ''} />
+                                <span>启用流式传输（防超时断连）</span>
+                            </label>
+                            <label class="st-chatu8-para-option">
+                                <input type="checkbox" data-llm-bind="ch-llm_bypass_proxy" ${snap.bypassProxy ? 'checked' : ''} />
+                                <span>浏览器直连（不走酒馆代理）</span>
+                            </label>
+                        </div>
+                    </div>
+                </details>
             </div>
 
             <div class="st-chatu8-lite-card">
-                <div class="st-chatu8-lite-card-title">📜 生图提示词上下文预设 &amp; 容错</div>
-                <div class="st-chatu8-lite-secret-row" style="margin:8px 0;flex-wrap:wrap;">
-                    <select class="st-chatu8-lite-select" data-llm-bind="ch-test_context_select" data-rerender-on-change="1" style="flex:1 1 180px;">
-                        ${renderOptionsHtml(snap.contextPreset, '默认上下文预设')}
-                    </select>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-save_test_context_button">保存</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-import_test_context_button" data-skip-flush="1">导入</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-export_test_context_button">导出当前</button>
-                    <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-export_all_test_context_button">导出全部</button>
-                </div>
+                <details class="st-chatu8-lite-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>📜 上下文预设、历史楼层与重试</span>
+                        <span class="st-chatu8-lite-fold-hint">历史 ${escapeHtml(snap.historyDepth)} 层 · 重试 ${escapeHtml(snap.retryCount)} 次</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-lite-toolbar-row" style="margin:0 0 8px;">
+                            <select class="st-chatu8-lite-select" data-llm-bind="ch-test_context_select" data-rerender-on-change="1" style="flex:1 1 160px;">
+                                ${renderOptionsHtml(snap.contextPreset, '默认上下文预设')}
+                            </select>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-save_test_context_button">保存</button>
+                            ${wrapOverflowMenu(`
+                                <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-import_test_context_button" data-skip-flush="1">导入</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-export_test_context_button">导出当前</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-llm-click="ch-export_all_test_context_button">导出全部</button>
+                            `, '更多上下文预设操作')}
+                        </div>
 
-                <div class="st-chatu8-lite-grid-2">
-                    <div class="st-chatu8-lite-field">
-                        <label>携带最近聊天历史楼层数（默认 2）</label>
-                        <input type="number" class="st-chatu8-lite-input" data-llm-bind="ch-llm_history_depth" value="${escapeHtml(snap.historyDepth)}" min="0" max="30" />
+                        <div class="st-chatu8-lite-grid-2">
+                            <div class="st-chatu8-lite-field">
+                                <label>携带历史楼层数</label>
+                                <input type="number" class="st-chatu8-lite-input" data-llm-bind="ch-llm_history_depth" value="${escapeHtml(snap.historyDepth)}" min="0" max="30" />
+                            </div>
+                            <div class="st-chatu8-lite-field">
+                                <label>失败自动重试次数</label>
+                                <input type="number" class="st-chatu8-lite-input" data-llm-bind="ch-llm_retry_count" value="${escapeHtml(snap.retryCount)}" min="0" max="5" />
+                            </div>
+                        </div>
                     </div>
-                    <div class="st-chatu8-lite-field">
-                        <label>未返回配图标签时自动重试次数</label>
-                        <input type="number" class="st-chatu8-lite-input" data-llm-bind="ch-llm_retry_count" value="${escapeHtml(snap.retryCount)}" min="0" max="5" />
-                    </div>
-                </div>
+                </details>
             </div>
         `;
 
@@ -5980,8 +6267,167 @@ export function openChatu8LiteHub({
     }
 
     // ------------------------------------------------------------------------
-    // Tab 6: 🗂️ 图片缓存跨页批量管理（支持一键跨页全选 / 筛重绘旧稿 / 批量无损原图打包下载与删除）
+    // Tab 6: 🗂️ 图片缓存按角色卡分组管理（兼容全量平铺 / 跨页批量无损下载与清理）
     // ------------------------------------------------------------------------
+    const UNGROUPED_CHAR_LABEL = '未归类 / 历史缓存';
+
+    function computeChatu8Md5(str) {
+        const lib = window.stChatu8CryptoJS || (typeof window.CryptoJS !== 'undefined' ? window.CryptoJS : null);
+        if (!lib || typeof lib.MD5 !== 'function') return '';
+        try {
+            return lib.MD5(String(str)).toString();
+        } catch {
+            return '';
+        }
+    }
+
+    function extractCharNameFromServerPath(imgPath) {
+        const raw = String(imgPath || '').replace(/\\/g, '/');
+        const m = raw.match(/(?:^|\/)user\/images\/([^/]+)\//i);
+        if (!m || !m[1]) return '';
+        try {
+            return decodeURIComponent(m[1]).trim();
+        } catch {
+            return m[1].trim();
+        }
+    }
+
+    function indexChatMessagesIntoCharMap(messages, charName, targetMap, chatu8Settings) {
+        if (!Array.isArray(messages) || !charName) return 0;
+        const startTag = String(chatu8Settings?.startTag || 'image###');
+        const endTag = String(chatu8Settings?.endTag || '###');
+        const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const tagRe = new RegExp(`${esc(startTag)}([\\s\\S]*?)${esc(endTag)}`, 'g');
+        const imgBlockRe = /<image\b[^>]*>([\s\S]*?)<\/image>/gi;
+        let added = 0;
+
+        const recordTag = (rawTag) => {
+            const clean = String(rawTag || '').replace(/^\s*regex\s*[:：][^\n]*\n?/i, '').trim();
+            if (!clean) return;
+            const variants = new Set([clean, clean.replace(/\r?\n/g, '').trim()]);
+            for (const v of variants) {
+                const hash = computeChatu8Md5(v);
+                if (hash && targetMap[hash] !== charName) {
+                    targetMap[hash] = charName;
+                    added++;
+                }
+            }
+        };
+
+        for (const msg of messages) {
+            if (!msg || typeof msg !== 'object') continue;
+            const mes = String(msg.mes || '');
+            if (mes) {
+                let m;
+                tagRe.lastIndex = 0;
+                while ((m = tagRe.exec(mes)) !== null) {
+                    recordTag(m[1]);
+                }
+                imgBlockRe.lastIndex = 0;
+                while ((m = imgBlockRe.exec(mes)) !== null) {
+                    const inner = m[1];
+                    const innerTagMatch = inner.match(new RegExp(`${esc(startTag)}([\\s\\S]*?)${esc(endTag)}`));
+                    recordTag(innerTagMatch ? innerTagMatch[1] : inner);
+                }
+            }
+            const extraImages = msg.extra?.images;
+            if (extraImages && typeof extraImages === 'object') {
+                for (const swipeList of Object.values(extraImages)) {
+                    if (!Array.isArray(swipeList)) continue;
+                    for (const imgObj of swipeList) {
+                        if (imgObj?.tag) recordTag(imgObj.tag);
+                    }
+                }
+            }
+        }
+        return added;
+    }
+
+    function persistGalleryCharMap() {
+        try {
+            localStorage.setItem(GALLERY_CHAR_MAP_KEY, JSON.stringify(cacheViewState.md5ToCharMap));
+        } catch {
+            // ignore quota errors
+        }
+    }
+
+    function indexActiveChatIntoCharMap() {
+        try {
+            const ctx = window.SillyTavern?.getContext?.();
+            if (!ctx || !Array.isArray(ctx.chat)) return 0;
+            const activeChar = String(ctx.name2 || '').trim();
+            if (!activeChar || activeChar === 'SillyTavern System') return 0;
+            const added = indexChatMessagesIntoCharMap(ctx.chat, activeChar, cacheViewState.md5ToCharMap, getChatu8Settings());
+            if (added > 0) persistGalleryCharMap();
+            return added;
+        } catch {
+            return 0;
+        }
+    }
+
+    function resolveItemCharName(item) {
+        if (item.path) {
+            const fromPath = extractCharNameFromServerPath(item.path);
+            if (fromPath) return fromPath;
+        }
+        if (item.md5 && cacheViewState.md5ToCharMap[item.md5]) {
+            return cacheViewState.md5ToCharMap[item.md5];
+        }
+        return UNGROUPED_CHAR_LABEL;
+    }
+
+    async function scanAllChatsForGalleryCharMap(onProgress) {
+        const headers = {
+            ...(typeof getRequestHeaders === 'function' ? getRequestHeaders() : {}),
+            'Content-Type': 'application/json',
+        };
+        const chatu8Settings = getChatu8Settings();
+        const charsResp = await fetch('/api/characters/all', { method: 'POST', headers, body: '{}' });
+        if (!charsResp.ok) throw new Error(`获取角色列表失败 (HTTP ${charsResp.status})`);
+        const characters = await charsResp.json();
+        if (!Array.isArray(characters)) return 0;
+
+        let totalMapped = 0;
+        for (let i = 0; i < characters.length; i++) {
+            const ch = characters[i];
+            const charName = String(ch?.name || '').trim();
+            const avatarUrl = String(ch?.avatar || '').trim();
+            if (!charName || !avatarUrl) continue;
+            onProgress?.(i + 1, characters.length, charName);
+
+            try {
+                const listResp = await fetch('/api/characters/chats', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ avatar_url: avatarUrl }),
+                });
+                if (!listResp.ok) continue;
+                const chatsList = await listResp.json();
+                if (!Array.isArray(chatsList) || chatsList.length === 0) continue;
+
+                // 每个角色扫描最近 5 个聊天文件，兼顾覆盖面与速度
+                for (const cInfo of chatsList.slice(0, 5)) {
+                    const fileName = String(cInfo?.file_name || '').replace(/\.jsonl$/i, '');
+                    if (!fileName) continue;
+                    const chatResp = await fetch('/api/chats/get', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({ ch_name: charName, file_name: fileName, avatar_url: avatarUrl }),
+                    });
+                    if (!chatResp.ok) continue;
+                    const messages = await chatResp.json();
+                    if (Array.isArray(messages)) {
+                        totalMapped += indexChatMessagesIntoCharMap(messages, charName, cacheViewState.md5ToCharMap, chatu8Settings);
+                    }
+                }
+            } catch {
+                // 单张角色读取失败跳过
+            }
+        }
+        persistGalleryCharMap();
+        return totalMapped;
+    }
+
     function getFilteredCacheItems() {
         const now = Date.now();
         const startOfToday = new Date();
@@ -6020,6 +6466,7 @@ export function openChatu8LiteHub({
             bodyEl.innerHTML = '<div class="st-chatu8-lite-loading"><i class="fa-solid fa-spinner fa-spin"></i> 正在扫描智绘姬图片缓存库...</div>';
             cacheViewState.allItems = await listAllChatu8GalleryItems(getChatu8Settings());
             cacheViewState.loadedOnce = true;
+            indexActiveChatIntoCharMap();
             const validSet = new Set(cacheViewState.allItems.map((it) => it.uuid));
             for (const u of [...cacheViewState.selectedUuids]) {
                 if (!validSet.has(u)) cacheViewState.selectedUuids.delete(u);
@@ -6027,10 +6474,47 @@ export function openChatu8LiteHub({
         }
 
         const allItems = cacheViewState.allItems;
-        const filtered = getFilteredCacheItems();
+        const baseFiltered = getFilteredCacheItems();
+
+        // 按角色卡分组
+        const groupMap = new Map();
+        for (const it of baseFiltered) {
+            const gName = resolveItemCharName(it);
+            if (!groupMap.has(gName)) groupMap.set(gName, []);
+            groupMap.get(gName).push(it);
+        }
+        const searchKw = (cacheViewState.charSearch || '').trim().toLowerCase();
+        const allGroups = [...groupMap.entries()]
+            .map(([name, list]) => ({
+                name,
+                items: list,
+                count: list.length,
+                draftCount: list.filter((x) => !x.isCurrentInSlot).length,
+                bytes: list.reduce((acc, x) => acc + (typeof x.size === 'number' ? x.size : 0), 0),
+                isUngrouped: name === UNGROUPED_CHAR_LABEL,
+            }))
+            .sort((a, b) => {
+                if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+                return b.count - a.count || a.name.localeCompare(b.name, 'zh-CN');
+            });
+
+        const visibleGroups = searchKw
+            ? allGroups.filter((g) => g.name.toLowerCase().includes(searchKw))
+            : allGroups;
+
+        const namedGroupCount = allGroups.filter((g) => !g.isUngrouped).length;
+        const isByChar = cacheViewState.viewMode === 'byChar';
+        const activeGroup = isByChar && cacheViewState.expandedChar
+            ? visibleGroups.find((g) => g.name === cacheViewState.expandedChar) || null
+            : null;
+        if (isByChar && cacheViewState.expandedChar && !activeGroup) {
+            cacheViewState.expandedChar = null;
+        }
+
+        // 当前用于分页展示与缩放查看器的列表
+        const filtered = isByChar ? (activeGroup ? activeGroup.items : []) : baseFiltered;
         const totalPages = Math.max(1, Math.ceil(filtered.length / cacheViewState.pageSize));
         cacheViewState.page = Math.max(1, Math.min(totalPages, cacheViewState.page));
-
         const startIdx = (cacheViewState.page - 1) * cacheViewState.pageSize;
         const pageItems = filtered.slice(startIdx, startIdx + cacheViewState.pageSize);
 
@@ -6045,11 +6529,6 @@ export function openChatu8LiteHub({
             if (!it.isCurrentInSlot) totalDraftCount++;
         }
 
-        let filteredDraftCount = 0;
-        for (const it of filtered) {
-            if (!it.isCurrentInSlot) filteredDraftCount++;
-        }
-
         let selectedKnownBytes = 0;
         for (const u of cacheViewState.selectedUuids) {
             const hit = itemByUuid.get(u);
@@ -6057,89 +6536,162 @@ export function openChatu8LiteHub({
         }
 
         const selCount = cacheViewState.selectedUuids.size;
+        const showSelBar = cacheViewState.selectMode || selCount > 0 || !isByChar;
+        const ungroupedCount = groupMap.get(UNGROUPED_CHAR_LABEL)?.length || 0;
+
+        const renderThumbGridHtml = () => `
+            ${pageItems.length === 0 ? `
+                <div class="st-chatu8-lite-tag-empty" style="padding:20px 12px;">
+                    当前筛选条件下没有匹配的缓存图片
+                </div>
+            ` : `
+                <div class="st-chatu8-lite-cache-grid" data-role="cache-grid">
+                    ${pageItems.map((it, idxOnPage) => {
+                        const globalFilteredIdx = startIdx + idxOnPage;
+                        const checked = cacheViewState.selectedUuids.has(it.uuid);
+                        return `
+                            <div class="st-chatu8-lite-cache-item ${checked ? 'is-selected' : ''}" data-cache-uuid="${escapeHtml(it.uuid)}" data-cache-fidx="${globalFilteredIdx}">
+                                <div class="st-chatu8-lite-cache-thumb-wrap">
+                                    <label class="st-chatu8-lite-cache-chk-wrap" title="勾选/取消（电脑端按住 Shift 可区间连选）">
+                                        <input type="checkbox" class="st-chatu8-lite-cache-chk" data-cache-chk="${escapeHtml(it.uuid)}" ${checked ? 'checked' : ''} />
+                                    </label>
+                                    <span class="st-chatu8-lite-cache-slot-tag ${it.isCurrentInSlot ? 'is-active' : 'is-draft'}">
+                                        ${it.isCurrentInSlot ? '当前图' : '重绘旧稿'}
+                                    </span>
+                                    <button type="button" class="st-chatu8-lite-cache-zoom-btn" data-cache-zoom="${globalFilteredIdx}" title="查看无损原图">
+                                        <i class="fa-solid fa-magnifying-glass-plus"></i>
+                                    </button>
+                                    ${it.isVideo ? '<div class="st-chatu8-lite-cache-video-ph"><i class="fa-solid fa-film"></i><span>视频</span></div>' : `<img data-cache-thumb="${escapeHtml(it.uuid)}" alt="缓存缩略图" loading="lazy" />`}
+                                </div>
+                                <div class="st-chatu8-lite-cache-meta">
+                                    <span>${escapeHtml(formatShortTimestamp(it.timestamp))}</span>
+                                    <span>${typeof it.size === 'number' ? escapeHtml(formatByteSize(it.size)) : (it.source === 'server' ? '服务端' : '本地库')}</span>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+
+                ${totalPages > 1 ? `
+                    <div class="st-chatu8-lite-cache-pager">
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="first" ${cacheViewState.page <= 1 ? 'disabled' : ''}>⏮</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="prev" ${cacheViewState.page <= 1 ? 'disabled' : ''}>‹ 上一页</button>
+                        <span class="st-chatu8-lite-cache-page-info">第 <b>${cacheViewState.page}</b> / <b>${totalPages}</b> 页（共 ${filtered.length} 张）</span>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="next" ${cacheViewState.page >= totalPages ? 'disabled' : ''}>下一页 ›</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="last" ${cacheViewState.page >= totalPages ? 'disabled' : ''}>⏭</button>
+                    </div>
+                ` : ''}
+            `}
+        `;
 
         bodyEl.innerHTML = `
             <div class="st-chatu8-lite-card">
-                <div class="st-chatu8-lite-row-between">
-                    <div>
-                        <div class="st-chatu8-lite-card-title">🗂️ 生图缓存跨页批量管理（100% 无损原图预览与导出）</div>
-                        <div class="st-chatu8-lite-card-desc">
-                            总缓存 <b>${allItems.length}</b> 张（含重绘历史旧稿 <b>${totalDraftCount}</b> 张）· 已统计占用 <b>${formatByteSize(totalKnownBytes)}</b>${unmeasuredCount > 0 ? `（另有 ${unmeasuredCount} 张旧图未计体积）` : ''}
+                <div class="st-chatu8-lite-row-between" style="margin-bottom:8px;">
+                    <div class="st-chatu8-lite-card-title">图库</div>
+                    <div class="st-chatu8-lite-toolbar-row">
+                        <div class="st-chatu8-lite-mode-switch" role="group" aria-label="图库视图">
+                            <button type="button" class="st-chatu8-lite-mode-btn ${isByChar ? 'active' : ''}" data-cache-view="byChar">按角色</button>
+                            <button type="button" class="st-chatu8-lite-mode-btn ${!isByChar ? 'active' : ''}" data-cache-view="all">全部</button>
+                        </div>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="reload" title="刷新缓存">
+                            <i class="fa-solid fa-arrows-rotate"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="st-chatu8-lite-gallery-bar">
+                    ${isByChar ? `
+                        <input
+                            type="search"
+                            class="st-chatu8-lite-input st-chatu8-lite-gallery-search"
+                            data-cache-char-search="1"
+                            value="${escapeHtml(cacheViewState.charSearch)}"
+                            placeholder="搜索角色名"
+                            autocomplete="off"
+                        />
+                    ` : ''}
+                    <button type="button" class="st-chatu8-para-mini-btn ${cacheViewState.selectMode ? 'chip-active' : ''}" data-cache-action="toggle-select-mode">
+                        <i class="fa-solid fa-list-check"></i>
+                        <span>${cacheViewState.selectMode ? '完成选择' : '选择'}</span>
+                    </button>
+                    <span class="st-chatu8-lite-gallery-stats">
+                        ${isByChar ? `${namedGroupCount} 位角色 · ` : ''}${baseFiltered.length} 张${totalKnownBytes > 0 ? ` · ${formatByteSize(totalKnownBytes)}` : ''}
+                    </span>
+                </div>
+
+                ${isByChar && ungroupedCount > 0 ? `
+                    <div class="st-chatu8-lite-gallery-scan-row">
+                        <span>有 <b>${ungroupedCount}</b> 张本地缓存尚未关联角色卡</span>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="scan-all-chats" ${cacheViewState.scanningChats ? 'disabled' : ''}>
+                            <i class="fa-solid ${cacheViewState.scanningChats ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i>
+                            <span>扫描聊天自动归类</span>
+                        </button>
+                    </div>
+                ` : ''}
+
+                <details class="st-chatu8-lite-fold st-chatu8-lite-inner-fold" ${getFoldOpenAttr()}>
+                    <summary class="st-chatu8-lite-fold-summary">
+                        <span>筛选与工具</span>
+                        <span class="st-chatu8-lite-fold-hint">时间 · 旧稿 · 视频 · 补算体积</span>
+                    </summary>
+                    <div class="st-chatu8-lite-fold-body">
+                        <div class="st-chatu8-lite-cache-filters" style="margin-top:0;">
+                            <select class="st-chatu8-lite-select" data-cache-filter="time">
+                                <option value="all" ${cacheViewState.timeFilter === 'all' ? 'selected' : ''}>🕒 全部时间</option>
+                                <option value="today" ${cacheViewState.timeFilter === 'today' ? 'selected' : ''}>今天生成</option>
+                                <option value="older3d" ${cacheViewState.timeFilter === 'older3d' ? 'selected' : ''}>3 天以前</option>
+                                <option value="older7d" ${cacheViewState.timeFilter === 'older7d' ? 'selected' : ''}>7 天以前</option>
+                                <option value="older30d" ${cacheViewState.timeFilter === 'older30d' ? 'selected' : ''}>30 天以前</option>
+                            </select>
+
+                            <select class="st-chatu8-lite-select" data-cache-filter="status">
+                                <option value="all" ${cacheViewState.statusFilter === 'all' ? 'selected' : ''}>📂 全部缓存 (${allItems.length})</option>
+                                <option value="drafts" ${cacheViewState.statusFilter === 'drafts' ? 'selected' : ''}>🧹 仅重绘历史旧稿 (${totalDraftCount})</option>
+                                <option value="active" ${cacheViewState.statusFilter === 'active' ? 'selected' : ''}>📌 仅楼层当前展示图 (${allItems.length - totalDraftCount})</option>
+                                <option value="video" ${cacheViewState.statusFilter === 'video' ? 'selected' : ''}>🎬 仅视频缓存</option>
+                                <option value="db" ${cacheViewState.statusFilter === 'db' ? 'selected' : ''}>🗄️ 浏览器数据库 (IndexedDB)</option>
+                                <option value="server" ${cacheViewState.statusFilter === 'server' ? 'selected' : ''}>🖥️ 酒馆服务端存储</option>
+                            </select>
+
+                            <select class="st-chatu8-lite-select" data-cache-filter="pageSize" style="flex:0 1 118px;">
+                                <option value="24" ${cacheViewState.pageSize === 24 ? 'selected' : ''}>每页 24</option>
+                                <option value="48" ${cacheViewState.pageSize === 48 ? 'selected' : ''}>每页 48</option>
+                                <option value="96" ${cacheViewState.pageSize === 96 ? 'selected' : ''}>每页 96</option>
+                            </select>
+                        </div>
+                        <div class="st-chatu8-lite-toolbar-row" style="margin-top:8px;">
+                            <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-all-drafts">
+                                🧹 选全部重绘旧稿 (${baseFiltered.filter((x) => !x.isCurrentInSlot).length})
+                            </button>
+                            <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-all-filtered">
+                                ✅ 全选当前筛选 (${baseFiltered.length})
+                            </button>
+                            ${unmeasuredCount > 0 ? `<button type="button" class="st-chatu8-para-mini-btn" data-cache-action="recalc-sizes">📐 补算体积 (${unmeasuredCount})</button>` : ''}
+                            <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="scan-all-chats" ${cacheViewState.scanningChats ? 'disabled' : ''}>
+                                🔍 重新扫描归类
+                            </button>
                         </div>
                     </div>
-                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
-                        ${unmeasuredCount > 0 ? `<button type="button" class="st-chatu8-para-mini-btn" data-cache-action="recalc-sizes" title="扫描并补齐早期缓存图片的体积数据">📐 补算体积</button>` : ''}
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="reload">
-                            <i class="fa-solid fa-arrows-rotate"></i> 刷新缓存
-                        </button>
+                </details>
+
+                ${showSelBar ? `
+                    <div class="st-chatu8-lite-cache-actionbar" style="margin-top:8px;">
+                        <div class="st-chatu8-lite-cache-selinfo" data-role="cache-sel-summary">
+                            已选 <b>${selCount}</b> 张${selectedKnownBytes > 0 ? `（约 <b>${formatByteSize(selectedKnownBytes)}</b>）` : ''}
+                        </div>
+                        <div class="st-chatu8-lite-toolbar-row">
+                            <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="clear-selection" style="${selCount > 0 ? '' : 'display:none;'}">清空</button>
+                            <button type="button" class="st-chatu8-para-btn primary" data-cache-action="download-selected" ${selCount === 0 ? 'disabled' : ''} style="padding:5px 11px;font-size:12.5px;">
+                                <i class="fa-solid fa-download"></i>
+                                <span>打包下载 (${selCount})</span>
+                            </button>
+                            <button type="button" class="st-chatu8-para-btn cancel danger-mini" data-cache-action="delete-selected" ${selCount === 0 ? 'disabled' : ''} style="padding:5px 11px;font-size:12.5px;">
+                                <i class="fa-solid fa-trash-can"></i>
+                                <span>删除 (${selCount})</span>
+                            </button>
+                        </div>
                     </div>
-                </div>
-
-                <div class="st-chatu8-lite-cache-filters">
-                    <select class="st-chatu8-lite-select" data-cache-filter="time">
-                        <option value="all" ${cacheViewState.timeFilter === 'all' ? 'selected' : ''}>🕒 全部时间</option>
-                        <option value="today" ${cacheViewState.timeFilter === 'today' ? 'selected' : ''}>今天生成</option>
-                        <option value="older3d" ${cacheViewState.timeFilter === 'older3d' ? 'selected' : ''}>3 天以前</option>
-                        <option value="older7d" ${cacheViewState.timeFilter === 'older7d' ? 'selected' : ''}>7 天以前</option>
-                        <option value="older30d" ${cacheViewState.timeFilter === 'older30d' ? 'selected' : ''}>30 天以前</option>
-                    </select>
-
-                    <select class="st-chatu8-lite-select" data-cache-filter="status">
-                        <option value="all" ${cacheViewState.statusFilter === 'all' ? 'selected' : ''}>📂 全部缓存 (${allItems.length})</option>
-                        <option value="drafts" ${cacheViewState.statusFilter === 'drafts' ? 'selected' : ''}>🧹 仅重绘历史旧稿 (${totalDraftCount})</option>
-                        <option value="active" ${cacheViewState.statusFilter === 'active' ? 'selected' : ''}>📌 仅楼层当前展示图 (${allItems.length - totalDraftCount})</option>
-                        <option value="video" ${cacheViewState.statusFilter === 'video' ? 'selected' : ''}>🎬 仅视频缓存</option>
-                        <option value="db" ${cacheViewState.statusFilter === 'db' ? 'selected' : ''}>🗄️ 浏览器数据库 (IndexedDB)</option>
-                        <option value="server" ${cacheViewState.statusFilter === 'server' ? 'selected' : ''}>🖥️ 酒馆服务端存储</option>
-                    </select>
-
-                    <select class="st-chatu8-lite-select" data-cache-filter="pageSize" style="flex:0 1 128px;">
-                        <option value="24" ${cacheViewState.pageSize === 24 ? 'selected' : ''}>每页 24 张</option>
-                        <option value="48" ${cacheViewState.pageSize === 48 ? 'selected' : ''}>每页 48 张</option>
-                        <option value="96" ${cacheViewState.pageSize === 96 ? 'selected' : ''}>每页 96 张</option>
-                    </select>
-                </div>
-
-                <div class="st-chatu8-lite-cache-selbar">
-                    <div class="st-chatu8-lite-cache-selbtns">
-                        <button type="button" class="st-chatu8-para-mini-btn chip-active" data-cache-action="select-all-filtered" title="一次性勾选当前筛选条件下的所有页全部图片">
-                            ✅ 全选所有页 (${filtered.length} 张)
-                        </button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-all-drafts" title="跨页选中所有重绘替换掉的历史废稿，完整保留每处当前展示的定稿图">
-                            🧹 选全部重绘旧稿 (${filteredDraftCount} 张)
-                        </button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-page">
-                            📄 全选本页 (${pageItems.length})
-                        </button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="invert-filtered">
-                            🔄 跨页反选
-                        </button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="clear-selection" style="${selCount > 0 ? '' : 'display:none;'}">
-                            ✖ 清空已选
-                        </button>
-                    </div>
-
-                    <label class="st-chatu8-para-option" title="开启后点击图片卡片直接勾选/取消，点卡片右上角放大镜查看原图">
-                        <input type="checkbox" data-cache-opt="tapToSelect" ${cacheViewState.tapToSelect ? 'checked' : ''} />
-                        <span>点图直选模式</span>
-                    </label>
-                </div>
-
-                <div class="st-chatu8-lite-cache-actionbar">
-                    <div class="st-chatu8-lite-cache-selinfo" data-role="cache-sel-summary">
-                        当前已跨页勾选 <b>${selCount}</b> 张${selectedKnownBytes > 0 ? `（约 <b>${formatByteSize(selectedKnownBytes)}</b>）` : ''}
-                    </div>
-                    <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
-                        <button type="button" class="st-chatu8-para-btn primary" data-cache-action="download-selected" ${selCount === 0 ? 'disabled' : ''} style="padding:6px 13px;font-size:12.8px;">
-                            <i class="fa-solid fa-download"></i>
-                            <span>打包下载选中原图 (${selCount})</span>
-                        </button>
-                        <button type="button" class="st-chatu8-para-btn cancel danger-mini" data-cache-action="delete-selected" ${selCount === 0 ? 'disabled' : ''} style="padding:6px 13px;font-size:12.8px;">
-                            <i class="fa-solid fa-trash-can"></i>
-                            <span>批量删除选中 (${selCount})</span>
-                        </button>
-                    </div>
-                </div>
+                ` : ''}
 
                 <div class="st-chatu8-lite-cache-progress" data-role="cache-progress-wrap" style="display:none;">
                     <div class="st-chatu8-lite-row-between" style="font-size:12px;margin-bottom:4px;">
@@ -6152,48 +6704,58 @@ export function openChatu8LiteHub({
                 </div>
             </div>
 
-            <div class="st-chatu8-lite-card">
-                ${pageItems.length === 0 ? `
-                    <div class="st-chatu8-lite-tag-empty" style="padding:26px 12px;">
-                        当前筛选条件下没有匹配的缓存图片
-                    </div>
-                ` : `
-                    <div class="st-chatu8-lite-cache-grid" data-role="cache-grid">
-                        ${pageItems.map((it, idxOnPage) => {
-                            const globalFilteredIdx = startIdx + idxOnPage;
-                            const checked = cacheViewState.selectedUuids.has(it.uuid);
-                            return `
-                                <div class="st-chatu8-lite-cache-item ${checked ? 'is-selected' : ''}" data-cache-uuid="${escapeHtml(it.uuid)}" data-cache-fidx="${globalFilteredIdx}">
-                                    <div class="st-chatu8-lite-cache-thumb-wrap">
-                                        <label class="st-chatu8-lite-cache-chk-wrap" title="勾选/取消（电脑端按住 Shift 可区间连选）">
-                                            <input type="checkbox" class="st-chatu8-lite-cache-chk" data-cache-chk="${escapeHtml(it.uuid)}" ${checked ? 'checked' : ''} />
-                                        </label>
-                                        <span class="st-chatu8-lite-cache-slot-tag ${it.isCurrentInSlot ? 'is-active' : 'is-draft'}">
-                                            ${it.isCurrentInSlot ? '当前图' : '重绘旧稿'}
-                                        </span>
-                                        <button type="button" class="st-chatu8-lite-cache-zoom-btn" data-cache-zoom="${globalFilteredIdx}" title="查看无损原图">
-                                            <i class="fa-solid fa-magnifying-glass-plus"></i>
-                                        </button>
-                                        ${it.isVideo ? '<div class="st-chatu8-lite-cache-video-ph"><i class="fa-solid fa-film"></i><span>视频</span></div>' : `<img data-cache-thumb="${escapeHtml(it.uuid)}" alt="缓存缩略图" loading="lazy" />`}
-                                    </div>
-                                    <div class="st-chatu8-lite-cache-meta">
-                                        <span>${escapeHtml(formatShortTimestamp(it.timestamp))}</span>
-                                        <span>${typeof it.size === 'number' ? escapeHtml(formatByteSize(it.size)) : (it.source === 'server' ? '服务端' : '本地库')}</span>
-                                    </div>
+            ${isByChar ? `
+                <div class="st-chatu8-lite-gallery-groups" data-role="cache-char-groups">
+                    ${visibleGroups.length === 0 ? `
+                        <div class="st-chatu8-lite-card">
+                            <div class="st-chatu8-lite-tag-empty" style="padding:22px 12px;">
+                                ${searchKw ? `未找到包含「${escapeHtml(cacheViewState.charSearch)}」的角色分组` : '当前筛选条件下没有缓存图片'}
+                            </div>
+                        </div>
+                    ` : visibleGroups.map((g) => {
+                        const isOpen = activeGroup && activeGroup.name === g.name;
+                        const groupSelCount = g.items.reduce((acc, it) => acc + (cacheViewState.selectedUuids.has(it.uuid) ? 1 : 0), 0);
+                        const allGroupSelected = g.count > 0 && groupSelCount === g.count;
+                        return `
+                            <div class="st-chatu8-lite-gallery-group ${isOpen ? 'is-open' : ''} ${g.isUngrouped ? 'is-ungrouped' : ''}" data-group-name="${escapeHtml(g.name)}">
+                                <div class="st-chatu8-lite-gallery-group-row" data-group-toggle="${escapeHtml(g.name)}">
+                                    ${cacheViewState.selectMode ? `
+                                        <input type="checkbox" class="st-chatu8-lite-group-chk" data-group-chk="${escapeHtml(g.name)}" ${allGroupSelected ? 'checked' : ''} title="全选/取消该角色卡全部图片" />
+                                    ` : ''}
+                                    <i class="fa-solid fa-chevron-right st-chatu8-lite-gallery-chevron"></i>
+                                    <span class="st-chatu8-lite-gallery-group-name">${escapeHtml(g.name)}</span>
+                                    <span class="st-chatu8-lite-gallery-count">${groupSelCount > 0 && groupSelCount < g.count ? `${groupSelCount}/` : ''}${g.count}</span>
                                 </div>
-                            `;
-                        }).join('')}
+                                ${isOpen ? `
+                                    <div class="st-chatu8-lite-gallery-group-body">
+                                        <div class="st-chatu8-lite-toolbar-row" style="margin-bottom:8px;">
+                                            <button type="button" class="st-chatu8-para-mini-btn" data-group-sel="all" data-group-target="${escapeHtml(g.name)}">全选本组 (${g.count})</button>
+                                            ${g.draftCount > 0 ? `<button type="button" class="st-chatu8-para-mini-btn" data-group-sel="drafts" data-group-target="${escapeHtml(g.name)}">选本组旧稿 (${g.draftCount})</button>` : ''}
+                                            <label class="st-chatu8-para-option" style="margin-left:auto;">
+                                                <input type="checkbox" data-cache-opt="tapToSelect" ${cacheViewState.tapToSelect ? 'checked' : ''} />
+                                                <span>点图直选</span>
+                                            </label>
+                                        </div>
+                                        ${renderThumbGridHtml()}
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            ` : `
+                <div class="st-chatu8-lite-card">
+                    <div class="st-chatu8-lite-toolbar-row" style="margin-bottom:8px;">
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="select-page">全选本页 (${pageItems.length})</button>
+                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-action="invert-filtered">反选</button>
+                        <label class="st-chatu8-para-option" style="margin-left:auto;">
+                            <input type="checkbox" data-cache-opt="tapToSelect" ${cacheViewState.tapToSelect ? 'checked' : ''} />
+                            <span>点图直选</span>
+                        </label>
                     </div>
-
-                    <div class="st-chatu8-lite-cache-pager">
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="first" ${cacheViewState.page <= 1 ? 'disabled' : ''}>⏮ 首页</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="prev" ${cacheViewState.page <= 1 ? 'disabled' : ''}>‹ 上一页</button>
-                        <span class="st-chatu8-lite-cache-page-info">第 <b>${cacheViewState.page}</b> / <b>${totalPages}</b> 页（筛选结果 ${filtered.length} 张）</span>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="next" ${cacheViewState.page >= totalPages ? 'disabled' : ''}>下一页 ›</button>
-                        <button type="button" class="st-chatu8-para-mini-btn" data-cache-page="last" ${cacheViewState.page >= totalPages ? 'disabled' : ''}>末页 ⏭</button>
-                    </div>
-                `}
-            </div>
+                    ${renderThumbGridHtml()}
+                </div>
+            `}
         `;
 
         if (preserveScroll) {
@@ -6228,24 +6790,35 @@ export function openChatu8LiteHub({
             }
             const sumEl = bodyEl.querySelector('[data-role="cache-sel-summary"]');
             if (sumEl) {
-                sumEl.innerHTML = `当前已跨页勾选 <b>${count}</b> 张${bytes > 0 ? `（约 <b>${formatByteSize(bytes)}</b>）` : ''}`;
+                sumEl.innerHTML = `已选 <b>${count}</b> 张${bytes > 0 ? `（约 <b>${formatByteSize(bytes)}</b>）` : ''}`;
             }
             const dlBtn = bodyEl.querySelector('[data-cache-action="download-selected"]');
             if (dlBtn) {
                 dlBtn.disabled = count === 0;
                 const sp = dlBtn.querySelector('span');
-                if (sp) sp.textContent = `打包下载选中原图 (${count})`;
+                if (sp) sp.textContent = `打包下载 (${count})`;
             }
             const delBtn = bodyEl.querySelector('[data-cache-action="delete-selected"]');
             if (delBtn) {
                 delBtn.disabled = count === 0;
                 const sp = delBtn.querySelector('span');
-                if (sp) sp.textContent = `批量删除选中 (${count})`;
+                if (sp) sp.textContent = `删除 (${count})`;
             }
             const clearSelBtn = bodyEl.querySelector('[data-cache-action="clear-selection"]');
             if (clearSelBtn) {
                 clearSelBtn.style.display = count > 0 ? '' : 'none';
             }
+            // 同步角色分组行计数与复选框状态
+            bodyEl.querySelectorAll('.st-chatu8-lite-gallery-group').forEach((gEl) => {
+                const gName = gEl.dataset.groupName;
+                const gObj = allGroups.find((x) => x.name === gName);
+                if (!gObj) return;
+                const gSel = gObj.items.reduce((acc, it) => acc + (cacheViewState.selectedUuids.has(it.uuid) ? 1 : 0), 0);
+                const countBadge = gEl.querySelector('.st-chatu8-lite-gallery-count');
+                if (countBadge) countBadge.textContent = gSel > 0 && gSel < gObj.count ? `${gSel}/${gObj.count}` : String(gObj.count);
+                const gChk = gEl.querySelector('.st-chatu8-lite-group-chk');
+                if (gChk) gChk.checked = gObj.count > 0 && gSel === gObj.count;
+            });
             bodyEl.querySelectorAll('.st-chatu8-lite-cache-item').forEach((card) => {
                 const u = card.dataset.cacheUuid;
                 const on = cacheViewState.selectedUuids.has(u);
@@ -6463,6 +7036,78 @@ export function openChatu8LiteHub({
             await loadFrame();
         };
 
+        // 视图切换（按角色 / 全部）
+        bodyEl.querySelectorAll('[data-cache-view]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const mode = btn.dataset.cacheView;
+                if (!mode || mode === cacheViewState.viewMode) return;
+                cancelled = true;
+                cacheViewState.viewMode = mode;
+                cacheViewState.page = 1;
+                cacheViewState.lastClickedIdx = -1;
+                renderImageCacheTab({ reloadFromDb: false });
+            });
+        });
+
+        // 角色名搜索（不打断输入焦点）
+        const charSearchInput = bodyEl.querySelector('[data-cache-char-search="1"]');
+        if (charSearchInput) {
+            const filterGroupsDom = () => {
+                const kw = (charSearchInput.value || '').trim().toLowerCase();
+                cacheViewState.charSearch = charSearchInput.value || '';
+                bodyEl.querySelectorAll('.st-chatu8-lite-gallery-group').forEach((gEl) => {
+                    const name = String(gEl.dataset.groupName || '').toLowerCase();
+                    gEl.style.display = !kw || name.includes(kw) ? '' : 'none';
+                });
+            };
+            charSearchInput.addEventListener('input', filterGroupsDom);
+            charSearchInput.addEventListener('search', filterGroupsDom);
+        }
+
+        // 角色分组折叠/展开 + 组复选框 + 组内全选/选旧稿
+        bodyEl.querySelector('[data-role="cache-char-groups"]')?.addEventListener('click', (e) => {
+            const gChk = e.target.closest('[data-group-chk]');
+            if (gChk) {
+                e.stopPropagation();
+                const gName = gChk.dataset.groupChk;
+                const gObj = allGroups.find((x) => x.name === gName);
+                if (!gObj) return;
+                const checked = gChk.checked;
+                for (const it of gObj.items) {
+                    if (checked) cacheViewState.selectedUuids.add(it.uuid);
+                    else cacheViewState.selectedUuids.delete(it.uuid);
+                }
+                updateSelectionBarFast();
+                return;
+            }
+
+            const gSelBtn = e.target.closest('[data-group-sel]');
+            if (gSelBtn) {
+                e.stopPropagation();
+                const gName = gSelBtn.dataset.groupTarget;
+                const kind = gSelBtn.dataset.groupSel;
+                const gObj = allGroups.find((x) => x.name === gName);
+                if (!gObj) return;
+                for (const it of gObj.items) {
+                    if (kind === 'all' || (kind === 'drafts' && !it.isCurrentInSlot)) {
+                        cacheViewState.selectedUuids.add(it.uuid);
+                    }
+                }
+                updateSelectionBarFast();
+                return;
+            }
+
+            const toggleRow = e.target.closest('[data-group-toggle]');
+            if (toggleRow) {
+                const gName = toggleRow.dataset.groupToggle;
+                cancelled = true;
+                cacheViewState.expandedChar = cacheViewState.expandedChar === gName ? null : gName;
+                cacheViewState.page = 1;
+                cacheViewState.lastClickedIdx = -1;
+                renderImageCacheTab({ reloadFromDb: false, preserveScroll: true });
+            }
+        });
+
         // 筛选器变更
         bodyEl.querySelectorAll('[data-cache-filter]').forEach((sel) => {
             sel.addEventListener('change', () => {
@@ -6558,23 +7203,52 @@ export function openChatu8LiteHub({
                     return;
                 }
 
+                if (act === 'toggle-select-mode') {
+                    cacheViewState.selectMode = !cacheViewState.selectMode;
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: false, preserveScroll: true });
+                    return;
+                }
+
+                if (act === 'scan-all-chats') {
+                    if (cacheViewState.scanningChats) return;
+                    cacheViewState.scanningChats = true;
+                    btn.disabled = true;
+                    setProgress(true, '正在扫描角色聊天记录以匹配图片归属...', 5);
+                    try {
+                        const added = await scanAllChatsForGalleryCharMap((done, total, chName) => {
+                            setProgress(true, `正在扫描角色 (${done}/${total})：${chName}`, total > 0 ? (done / total) * 100 : 10);
+                        });
+                        setProgress(false);
+                        toastr.success(`扫描完成！新增/更新了 ${added} 条图片归属映射`, '图库归类');
+                    } catch (err) {
+                        setProgress(false);
+                        toastr.error(`扫描失败：${err?.message || err}`, '图库归类');
+                    } finally {
+                        cacheViewState.scanningChats = false;
+                    }
+                    cancelled = true;
+                    await renderImageCacheTab({ reloadFromDb: false });
+                    return;
+                }
+
                 if (act === 'select-all-filtered') {
-                    for (const it of filtered) cacheViewState.selectedUuids.add(it.uuid);
+                    for (const it of baseFiltered) cacheViewState.selectedUuids.add(it.uuid);
                     updateSelectionBarFast();
-                    toastr.info(`已跨页全选全部 ${filtered.length} 张匹配图片`, '跨页全选');
+                    toastr.info(`已全选当前筛选的全部 ${baseFiltered.length} 张图片`, '全选');
                     return;
                 }
 
                 if (act === 'select-all-drafts') {
                     let added = 0;
-                    for (const it of filtered) {
+                    for (const it of baseFiltered) {
                         if (!it.isCurrentInSlot) {
                             cacheViewState.selectedUuids.add(it.uuid);
                             added++;
                         }
                     }
                     updateSelectionBarFast();
-                    toastr.info(`已跨页选中 ${added} 张重绘历史旧稿（所有楼层当前展示图均已安全保留）`, '智能选旧稿');
+                    toastr.info(`已选中 ${added} 张重绘历史旧稿（当前展示图均已保留）`, '智能选旧稿');
                     return;
                 }
 

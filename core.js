@@ -318,6 +318,33 @@ export function resolveAnchorLine({
 }
 
 /**
+ * 统计文本中的 <image>...</image> 标签数量
+ */
+export function countImageTagsInMessage(rawMes) {
+    if (!rawMes || typeof rawMes !== 'string') return 0;
+    const matches = rawMes.match(/<image\b[^>]*>[\s\S]*?<\/image>/gi);
+    return matches ? matches.length : 0;
+}
+
+/**
+ * 一键移除正文中的全部 <image>...</image> 生图标签，保留正文文字与段落结构
+ */
+export function stripImageTagsFromMessage(rawMes) {
+    if (!rawMes || typeof rawMes !== 'string') {
+        return { cleaned: rawMes || '', removedCount: 0 };
+    }
+    let removedCount = 0;
+    let cleaned = rawMes.replace(/[ \t]*<image\b[^>]*>[\s\S]*?<\/image>[ \t]*(?:\r?\n)?/gi, () => {
+        removedCount++;
+        return '';
+    });
+    if (removedCount > 0) {
+        cleaned = cleaned.replace(/\r?\n{3,}/g, '\n\n').trimEnd();
+    }
+    return { cleaned, removedCount };
+}
+
+/**
  * 构建发送给智绘姬 LLM 的段落聚焦需求文本：
  * - singleImageOnly = true（每组合成单图）：
  *   * 若仅 1 组连续段落：合并生成 1 张单图，锚点锁定在该组最后一段末尾（兼容用户自定义模板）；
