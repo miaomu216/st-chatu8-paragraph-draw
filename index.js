@@ -28,15 +28,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.13';
+} from './core.js?v=1.4.14';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.13';
+} from './lite-hub.js?v=1.4.14';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.13';
+const PLUGIN_VERSION = '1.4.14';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';

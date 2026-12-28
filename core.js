@@ -310,8 +310,25 @@ export function resolveAnchorLine({
     }
 
     candidate = candidate.replace(/[\r\n]+/g, ' ').trim();
-    if (candidate.length > 60) {
-        candidate = candidate.slice(-60).trim();
+    if (candidate.length > 160) {
+        // 尽量从句读边界截取末尾完整片段，避免从 HTML/Markdown 标签中间硬切导致模糊匹配漂移
+        let tail = candidate.slice(-120).trim();
+        const tagBreak = tail.indexOf('>');
+        const openBefore = tail.indexOf('<');
+        if (tagBreak !== -1 && (openBefore === -1 || tagBreak < openBefore)) {
+            tail = tail.slice(tagBreak + 1).trim();
+        }
+        const punctMatch = tail.match(/[。！？!?；;…]\s*(?:<\/[^>]+>\s*)*(.+)$/);
+        if (punctMatch && punctMatch[1] && punctMatch[1].trim().length >= 16) {
+            tail = punctMatch[1].trim();
+        }
+        // 去除开头残留的孤立闭合标签（如 </span>）
+        tail = tail.replace(/^(?:\s*<\/[^>]+>)+/, '').trim();
+        if (tail.length >= 8) {
+            candidate = tail;
+        } else {
+            candidate = candidate.slice(-120).trim();
+        }
     }
     return candidate;
 }
@@ -493,21 +510,68 @@ function extractRegexTextFromImageInner(imageInner) {
     return '';
 }
 
-function applyAnchorToImageInner(imageInner, targetAnchor, isNewXml) {
+function applyAnchorToImageInner(imageInner, targetAnchor, fallbackIsNewXml = false) {
     const clean = String(targetAnchor || '').replace(/[\r\n]+/g, ' ').trim();
     if (!clean) return imageInner;
 
-    if (isNewXml) {
-        if (/<regex>[\s\S]*?<\/regex>/i.test(imageInner)) {
-            return imageInner.replace(/<regex>[\s\S]*?<\/regex>/i, `<regex>${clean}</regex>`);
-        }
-        return `\n<regex>${clean}</regex>\n${imageInner.trim()}\n`;
+    let out = String(imageInner || '');
+    let replaced = false;
+
+    // 1) 新版 XML 格式：<regex>...</regex>（使用回调避免 clean 含 $& / $$ 被误当正则反向引用）
+    if (/<regex\b[^>]*>[\s\S]*?<\/regex>/i.test(out)) {
+        out = out.replace(/<regex\b[^>]*>[\s\S]*?<\/regex>/gi, () => `<regex>${clean}</regex>`);
+        replaced = true;
     }
 
-    if (/(^|\n)\s*regex\s*[:：][^\n]*/i.test(imageInner)) {
-        return imageInner.replace(/(^|\n)(\s*)regex\s*[:：][^\n]*/i, `$1$2regex: ${clean}`);
+    // 2) 旧版 / <imgthink> 格式：regex: ...（兼容 <imgthink>regex:... 同行无换行以及多行场景，
+    //    防止 st-chatu8 parseImagesFromPrompt 优先命中 <imgthink> 里的旧 regex: 导致按钮跳回第一段/开头）
+    if (/(^|\n|>)[ \t]*regex[ \t]*[:：][^\n<]*/i.test(out)) {
+        out = out.replace(
+            /(^|\n|>)([ \t]*)regex[ \t]*[:：][^\n<]*/gi,
+            (_m, lead, indent) => `${lead}${indent}regex: ${clean}`,
+        );
+        replaced = true;
     }
-    return `\nregex: ${clean}\n${imageInner.trim()}\n`;
+
+    if (replaced) {
+        return out;
+    }
+
+    // 3) 仅当 block 自身确实没有任何 regex 标记时，按该 block 自身结构补写（而非全篇 reply 的正则）
+    const blockIsNewXml = /<prompts\b|<title_styled\b|<scene_composition\b/i.test(out) || fallbackIsNewXml;
+    return blockIsNewXml
+        ? `\n<regex>${clean}</regex>\n${out.trim()}\n`
+        : `\nregex: ${clean}\n${out.trim()}\n`;
+}
+
+function scoreImageAgainstCandidate(rawRegex, imageInner, candidate) {
+    if (!candidate) return 0;
+    const anchor = String(candidate.anchorLine || '');
+    const raw = String(candidate.rawLine || '');
+    const disp = String(candidate.displayText || candidate.combinedText || '');
+    let best = 0;
+
+    if (rawRegex) {
+        const sAnchor = computeTextSimilarity(rawRegex, anchor);
+        const sRaw = computeTextSimilarity(rawRegex, raw);
+        const sDisp = computeTextSimilarity(rawRegex, disp);
+        best = Math.max(sAnchor, sRaw, sDisp);
+        if (
+            best < 0.78 &&
+            rawRegex.length >= 5 &&
+            (anchor.includes(rawRegex) || raw.includes(rawRegex) || disp.includes(rawRegex))
+        ) {
+            best = 0.86;
+        }
+    }
+
+    const plainInner = stripMarkupForCompare(imageInner);
+    if (plainInner && disp) {
+        const sDesc = computeTextSimilarity(plainInner, disp);
+        best = Math.max(best, sDesc * 0.92);
+    }
+
+    return best;
 }
 
 function findBestCandidateAnchorIndex(rawRegex, imageInner, candidates) {
@@ -596,58 +660,111 @@ export function rewriteLlmImageResponse(
         const matches = [...chunk.matchAll(/<image\b[^>]*>([\s\S]*?)<\/image>/gi)];
         if (matches.length === 0) return chunk;
 
-        // 模式 1：每组合成单图
+        // 模式 1：每组合成单图（若模型仍返回多于目标组数的图，按匹配度择优保留，绝不盲留 index 0）
         if (singleImageOnly) {
             const maxImages = validGroups.length >= 1 ? validGroups.length : 1;
             const keptCount = Math.min(matches.length, maxImages);
 
-            // 为保留的每张图确定所属分组锚点
-            const assignedGroupAnchors = new Array(keptCount).fill(cleanFallbackAnchor);
-            if (lockAnchor) {
-                if (validGroups.length <= 1) {
-                    const target = validGroups[0]?.anchorLine || cleanFallbackAnchor;
-                    assignedGroupAnchors.fill(target);
-                } else if (keptCount === validGroups.length) {
-                    // K 组恰好返回 K 张图：若各图自身 regex 明确且互不冲突地指向各组则尊重匹配，否则严格按组 1..K 一一对应各组末尾！
-                    const matchedGroupSet = new Set();
-                    const tentative = [];
-                    let conflict = false;
-                    for (let i = 0; i < keptCount; i++) {
-                        const rawRx = extractRegexTextFromImageInner(matches[i][1]);
-                        const gIdx = findBestCandidateAnchorIndex(rawRx, matches[i][1], validGroups);
-                        if (gIdx < 0 || matchedGroupSet.has(gIdx)) {
-                            conflict = true;
-                            break;
+            const targetPool =
+                validGroups.length >= 1
+                    ? validGroups
+                    : validParas.length >= 1
+                        ? [{
+                            anchorLine: cleanFallbackAnchor,
+                            displayText: validParas.map((p) => p.displayText || '').join(' '),
+                        }]
+                        : cleanFallbackAnchor
+                            ? [{ anchorLine: cleanFallbackAnchor, displayText: cleanFallbackAnchor }]
+                            : [];
+
+            const keptMatchIndices = [];
+            const assignedAnchorByMatchIdx = new Map();
+
+            if (matches.length === keptCount) {
+                for (let i = 0; i < keptCount; i++) keptMatchIndices.push(i);
+                if (lockAnchor) {
+                    if (validGroups.length <= 1) {
+                        const target = validGroups[0]?.anchorLine || cleanFallbackAnchor;
+                        for (let i = 0; i < keptCount; i++) assignedAnchorByMatchIdx.set(i, target);
+                    } else {
+                        const matchedGroupSet = new Set();
+                        const tentative = new Map();
+                        let conflict = false;
+                        for (let i = 0; i < keptCount; i++) {
+                            const rawRx = extractRegexTextFromImageInner(matches[i][1]);
+                            const gIdx = findBestCandidateAnchorIndex(rawRx, matches[i][1], validGroups);
+                            if (gIdx < 0 || matchedGroupSet.has(gIdx)) {
+                                conflict = true;
+                                break;
+                            }
+                            matchedGroupSet.add(gIdx);
+                            tentative.set(i, validGroups[gIdx].anchorLine);
                         }
-                        matchedGroupSet.add(gIdx);
-                        tentative.push(validGroups[gIdx].anchorLine);
+                        for (let i = 0; i < keptCount; i++) {
+                            assignedAnchorByMatchIdx.set(
+                                i,
+                                conflict ? validGroups[i].anchorLine : tentative.get(i),
+                            );
+                        }
                     }
-                    for (let i = 0; i < keptCount; i++) {
-                        assignedGroupAnchors[i] = conflict ? validGroups[i].anchorLine : tentative[i];
+                }
+            } else if (targetPool.length <= 1) {
+                // 单组但模型返回多张：挑匹配得分最高的那 1 张
+                const target = targetPool[0] || { anchorLine: cleanFallbackAnchor, displayText: cleanFallbackAnchor };
+                let bestIdx = 0;
+                let bestScore = -1;
+                for (let i = 0; i < matches.length; i++) {
+                    const rawRx = extractRegexTextFromImageInner(matches[i][1]);
+                    const s = scoreImageAgainstCandidate(rawRx, matches[i][1], target);
+                    if (s > bestScore) {
+                        bestScore = s;
+                        bestIdx = i;
                     }
-                } else {
-                    // 返回图数少于组数（例如 2 组只返回了 1 张）：优先匹配其描绘的组，避免重名撞车
-                    const used = new Set();
-                    for (let i = 0; i < keptCount; i++) {
-                        const rawRx = extractRegexTextFromImageInner(matches[i][1]);
-                        let gIdx = findBestCandidateAnchorIndex(rawRx, matches[i][1], validGroups);
-                        if (gIdx < 0 || used.has(gIdx)) {
-                            gIdx = validGroups.findIndex((_, idx) => !used.has(idx));
-                        }
-                        if (gIdx >= 0) {
-                            used.add(gIdx);
-                            assignedGroupAnchors[i] = validGroups[gIdx].anchorLine;
-                        }
+                }
+                keptMatchIndices.push(bestIdx);
+                if (lockAnchor) {
+                    assignedAnchorByMatchIdx.set(bestIdx, validGroups[0]?.anchorLine || cleanFallbackAnchor);
+                }
+            } else {
+                // 多组且模型返回更多张：按 (group, match) 相似度全局贪心择优一一配对
+                const pairScores = [];
+                for (let gIdx = 0; gIdx < targetPool.length; gIdx++) {
+                    for (let mIdx = 0; mIdx < matches.length; mIdx++) {
+                        const rawRx = extractRegexTextFromImageInner(matches[mIdx][1]);
+                        pairScores.push({
+                            gIdx,
+                            mIdx,
+                            score: scoreImageAgainstCandidate(rawRx, matches[mIdx][1], targetPool[gIdx]),
+                        });
+                    }
+                }
+                pairScores.sort((a, b) => (b.score - a.score) || (a.gIdx - b.gIdx) || (a.mIdx - b.mIdx));
+                const usedGroups = new Set();
+                const usedMatches = new Set();
+                const chosenPairs = [];
+                for (const p of pairScores) {
+                    if (chosenPairs.length >= keptCount) break;
+                    if (usedGroups.has(p.gIdx) || usedMatches.has(p.mIdx)) continue;
+                    usedGroups.add(p.gIdx);
+                    usedMatches.add(p.mIdx);
+                    chosenPairs.push(p);
+                }
+                chosenPairs.sort((a, b) => a.gIdx - b.gIdx);
+                for (const p of chosenPairs) {
+                    keptMatchIndices.push(p.mIdx);
+                    if (lockAnchor) {
+                        assignedAnchorByMatchIdx.set(p.mIdx, targetPool[p.gIdx].anchorLine || cleanFallbackAnchor);
                     }
                 }
             }
 
+            const keptSet = new Set(keptMatchIndices);
             let idxCounter = 0;
             return chunk.replace(/<image\b[^>]*>([\s\S]*?)<\/image>/gi, (_full, inner) => {
                 const cur = idxCounter++;
-                if (cur >= maxImages) return '';
+                if (!keptSet.has(cur)) return '';
                 const nextInner = lockAnchor
-                    ? applyAnchorToImageInner(inner, assignedGroupAnchors[cur], isNewXml)
+                    ? applyAnchorToImageInner(inner, assignedAnchorByMatchIdx.get(cur) || cleanFallbackAnchor, isNewXml)
                     : inner;
                 return `<image>${nextInner}</image>`;
             });
