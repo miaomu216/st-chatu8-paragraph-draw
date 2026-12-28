@@ -1797,7 +1797,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.9',
+    pluginVersion = '1.4.10',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2654,7 +2654,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.9',
+    pluginVersion = '1.4.10',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -3673,9 +3673,9 @@ export function openChatu8LiteHub({
             }));
         }
         const modelValStr = rawModelVal;
-        const isV5 = modelValStr.includes('5');
+        const isV5 = modelValStr.includes('nai-diffusion-5');
         const isV5Full = modelValStr.startsWith('nai-diffusion-5-full');
-        const isV3 = modelValStr.includes('3');
+        const isV3 = modelValStr.includes('nai-diffusion-3');
         const v5Effort = isV5Full && String(snap.v5Effort || chatu8Mem.novelai_v5_effort || 'high') === 'medium'
             ? 'medium'
             : 'high';
@@ -3843,10 +3843,12 @@ export function openChatu8LiteHub({
                 </div>
 
                 <div class="st-chatu8-para-options-grid" style="margin-top:8px;padding:8px 10px;">
-                    <label class="st-chatu8-para-option">
-                        <input type="checkbox" data-nai-bind="nai3Variety" ${snap.variety ? 'checked' : ''} />
-                        <span>开启多样性（Variety+）</span>
-                    </label>
+                    ${!isV5 ? `
+                        <label class="st-chatu8-para-option">
+                            <input type="checkbox" data-nai-bind="nai3Variety" ${snap.variety ? 'checked' : ''} />
+                            <span>开启多样性（Variety+）</span>
+                        </label>
+                    ` : ''}
                     <label class="st-chatu8-para-option">
                         <input type="checkbox" data-nai-bind="AI_use_coords" ${snap.aiCoords ? 'checked' : ''} />
                         <span>启用 V4/V5 多角色 AI 自动站位坐标</span>
