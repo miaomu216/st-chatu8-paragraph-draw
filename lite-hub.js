@@ -553,7 +553,10 @@ function renderOptionsHtml(selectSnap, emptyLabel = '（暂无可选项）') {
         return `<option value="">${escapeHtml(emptyLabel)}</option>`;
     }
     return selectSnap.options
-        .map((opt) => `<option value="${escapeHtml(opt.value)}" ${opt.selected ? 'selected' : ''}>${escapeHtml(opt.label || opt.value)}</option>`)
+        .map((opt) => {
+            const isSel = opt.selected || (selectSnap.value !== undefined && selectSnap.value !== '' && opt.value === selectSnap.value);
+            return `<option value="${escapeHtml(opt.value)}" ${isSel ? 'selected' : ''}>${escapeHtml(opt.label || opt.value)}</option>`;
+        })
         .join('');
 }
 
@@ -2126,7 +2129,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.18',
+    pluginVersion = '1.4.19',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2983,7 +2986,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.18',
+    pluginVersion = '1.4.19',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -3415,7 +3418,7 @@ export function openChatu8LiteHub({
         const activeLlmObj = llmProfilesObj[activeLlmName] || {};
         const llmProfile = {
             value: activeLlmName,
-            options: llmProfileKeys.map((name) => ({ value: name, label: name })),
+            options: llmProfileKeys.map((name) => ({ value: name, label: name, selected: name === activeLlmName })),
         };
         const llmUrl = String(activeLlmObj.api_url || '');
         const llmKey = String(activeLlmObj.api_key || '');
@@ -3435,7 +3438,33 @@ export function openChatu8LiteHub({
         const hasLlmKey = llmKey.trim().length >= 6;
         const paraSettings = getParaSettings();
 
+        const enablePresetsMap = mem.characterEnablePresets && typeof mem.characterEnablePresets === 'object'
+            ? mem.characterEnablePresets
+            : {};
+        const enablePresetKeys = Object.keys(enablePresetsMap);
+        const activeEnableKey = String(mem.characterEnablePresetId || enablePresetKeys[0] || '');
+        const getEnableMemberCount = (key) => {
+            const arr = enablePresetsMap[key]?.characters;
+            return Array.isArray(arr) ? arr.length : 0;
+        };
+        const enablePresetSelObj = {
+            value: activeEnableKey,
+            options: enablePresetKeys.map((k) => ({ value: k, label: k, selected: k === activeEnableKey })),
+        };
+        const qsEnableSwitcherHtml = enablePresetKeys.length > 0 ? `
+            <div class="st-chatu8-lite-enable-hero-bar" style="margin:0 0 12px;">
+                <span class="st-chatu8-lite-enable-hero-label">当前启用</span>
+                <select class="st-chatu8-lite-select st-chatu8-lite-enable-hero-select" data-field="qs-enable-preset" title="快速切换当前启用的角色名单">
+                    ${renderOptionsHtml(enablePresetSelObj, '默认启用方案')}
+                </select>
+                <span class="st-chatu8-lite-enable-hero-count" data-role="qs-enable-count">${getEnableMemberCount(activeEnableKey)} 人</span>
+                <button type="button" class="st-chatu8-para-mini-btn" data-action="qs-goto-enable-tab" title="打开「启用名单管理」进行多形态切换与增删">管理 →</button>
+            </div>
+        ` : '';
+
         bodyEl.innerHTML = `
+            ${qsEnableSwitcherHtml}
+
             <div class="st-chatu8-lite-card highlight-card">
                 <div class="st-chatu8-lite-card-head">
                     <div>
@@ -3776,6 +3805,31 @@ export function openChatu8LiteHub({
                 fetchBtn.disabled = false;
                 fetchBtn.textContent = origLabel;
             }
+        });
+
+        bodyEl.querySelector('[data-field="qs-enable-preset"]')?.addEventListener('change', async (e) => {
+            const nextKey = e.target.value;
+            if (!nextKey) return;
+            const countEl = bodyEl.querySelector('[data-role="qs-enable-count"]');
+            const nextCount = getEnableMemberCount(nextKey);
+            if (countEl) countEl.textContent = `${nextCount} 人`;
+            mem.characterEnablePresetId = nextKey;
+            await withChatu8BackendTab('character', async () => {
+                writeInput('character_enable_preset_id', nextKey);
+                await delay(40);
+            });
+            liteTabSnapCache.delete('character');
+            toastr.success(`已切换启用角色名单：${nextKey}（${nextCount} 人）`, '启用名单已切换');
+        });
+
+        bodyEl.querySelector('[data-action="qs-goto-enable-tab"]')?.addEventListener('click', () => {
+            currentTab = 'character';
+            currentCharSubTab = 'enable';
+            onTabChange?.(currentTab);
+            modal.querySelectorAll('.st-chatu8-lite-tab').forEach((b) => {
+                b.classList.toggle('active', b.dataset.tab === currentTab);
+            });
+            renderActiveTab(false);
         });
 
         bodyEl.querySelector('[data-field="qs-llm-profile"]')?.addEventListener('change', async (e) => {

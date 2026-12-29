@@ -31,15 +31,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.18';
+} from './core.js?v=1.4.19';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.18';
+} from './lite-hub.js?v=1.4.19';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.18';
+const PLUGIN_VERSION = '1.4.19';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -3425,10 +3425,10 @@ function injectInlineTagDeleteButtons() {
         return;
     }
 
-    // 清理已失去关联按钮的孤立 × 按钮
+    // 清理已失去关联按钮的孤立 × 按钮（必须插在按钮前方，确保 span.previousElementSibling 仍是原版 .st-chatu8-image-button）
     document.querySelectorAll('#chat .st-chatu8-para-inline-del-btn').forEach((el) => {
-        const prev = el.previousElementSibling;
-        if (!prev || !prev.matches?.('.st-chatu8-image-button')) {
+        const next = el.nextElementSibling;
+        if (!next || !next.matches?.('.st-chatu8-image-button')) {
             el.remove();
         }
     });
@@ -3442,9 +3442,9 @@ function injectInlineTagDeleteButtons() {
         if (!buttons.length) continue;
 
         buttons.forEach((imgBtn, btnIdx) => {
-            const next = imgBtn.nextElementSibling;
-            if (next && next.classList?.contains('st-chatu8-para-inline-del-btn')) {
-                next.dataset.btnIndex = String(btnIdx);
+            const prev = imgBtn.previousElementSibling;
+            if (prev && prev.classList?.contains('st-chatu8-para-inline-del-btn')) {
+                prev.dataset.btnIndex = String(btnIdx);
                 return;
             }
 
@@ -3469,7 +3469,7 @@ function injectInlineTagDeleteButtons() {
                 });
             });
 
-            imgBtn.insertAdjacentElement('afterend', delChip);
+            imgBtn.insertAdjacentElement('beforebegin', delChip);
         });
     }
 }

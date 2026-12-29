@@ -269,7 +269,7 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
     width: 20px;
     height: 20px;
     min-width: 20px;
-    margin-left: 4px;
+    margin-right: 4px;
     padding: 0;
     vertical-align: middle;
     border-radius: 999px;
