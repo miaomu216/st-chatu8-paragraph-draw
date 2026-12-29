@@ -402,24 +402,26 @@ function withChatu8BackendTab(tabName, taskFn) {
                 const deadline = Date.now() + 1800;
                 while (Date.now() < deadline) {
                     if (contentEl.querySelector(sentinel)) break;
-                    await delay(22);
+                    await delay(14);
                 }
-                await delay(45);
+                await delay(12);
             }
 
             if (!contentEl.querySelector(sentinel)) {
                 return null;
             }
 
-            // 等待智绘姬启动阶段的异步 loadSettingsIntoUI()（含 IndexedDB 缓存读取）填充完预设下拉与画师串文本框
-            const yusheSelectEl = document.getElementById('yusheid_novelai');
-            if (yusheSelectEl && yusheSelectEl.options.length === 0) {
-                const hydrateDeadline = Date.now() + 4500;
-                while (Date.now() < hydrateDeadline) {
-                    if (yusheSelectEl.options.length > 0) break;
-                    await delay(40);
+            // 仅在访问 novelai 页签时等待智绘姬异步填充预设下拉，避免拖慢角色/LLM/正则等其他页签
+            if (tabName === 'novelai') {
+                const yusheSelectEl = document.getElementById('yusheid_novelai');
+                if (yusheSelectEl && yusheSelectEl.options.length === 0) {
+                    const hydrateDeadline = Date.now() + 4500;
+                    while (Date.now() < hydrateDeadline) {
+                        if (yusheSelectEl.options.length > 0) break;
+                        await delay(30);
+                    }
+                    await delay(12);
                 }
-                await delay(30);
             }
 
             return await taskFn(contentEl);
@@ -590,6 +592,267 @@ export function flushBoundInputsToBackend(container, bindAttrName, skipIds = new
 /**
  * 将换行分隔的角色/服装名单解析为去空白的有效条目数组（保留名称内的 | 别名与空格）
  */
+// ============================================================================
+// 多形态 / 互斥平行角色分组与一键切换工具（完全独立存于本插件设置，不改动原版预设）
+// ============================================================================
+
+const variantThumbCache = new Map();
+const liteTabSnapCache = new Map();
+let hasNormalizedCharPhotosOnce = false;
+let activeVariantPopoverEl = null;
+
+function hideVariantPreviewPopover() {
+    if (activeVariantPopoverEl) {
+        activeVariantPopoverEl.remove();
+        activeVariantPopoverEl = null;
+    }
+}
+
+function showVariantPreviewPopover(anchorEl, dataUrl, titleText) {
+    if (!anchorEl || !dataUrl) return;
+    hideVariantPreviewPopover();
+
+    const pop = document.createElement('div');
+    pop.className = 'st-chatu8-lite-variant-popover';
+    pop.innerHTML = `
+        <img class="st-chatu8-lite-variant-popover-img" src="${escapeHtml(dataUrl)}" alt="${escapeHtml(titleText)}" />
+        <div class="st-chatu8-lite-variant-popover-name">${escapeHtml(titleText)}</div>
+    `;
+    document.body.appendChild(pop);
+    activeVariantPopoverEl = pop;
+
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = pop.offsetWidth || 196;
+    const popH = pop.offsetHeight || 260;
+    const vw = window.innerWidth || 360;
+    const vh = window.innerHeight || 640;
+
+    let left = rect.left + rect.width / 2 - popW / 2;
+    left = Math.max(10, Math.min(vw - popW - 10, left));
+
+    let top = rect.top - popH - 10;
+    if (top < 10) {
+        top = rect.bottom + 10;
+    }
+    if (top + popH > vh - 10) {
+        top = Math.max(10, vh - popH - 10);
+    }
+
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+}
+
+export function getVariantBaseName(key) {
+    return String(key || '')
+        .replace(/^【[^】]+】/, '')
+        .replace(/[（(][^）)]*[）)]/g, '')
+        .trim();
+}
+
+export function getVariantShortLabel(memberKey, groupName, allMembers = []) {
+    const raw = String(memberKey || '').trim();
+    const prefixMatch = raw.match(/^【([^】]+)】/);
+    const prefix = prefixMatch ? prefixMatch[1].trim() : '';
+    const withoutPrefix = raw.replace(/^【[^】]+】/, '').trim();
+    const safeGroupName = String(groupName || '').trim();
+
+    let body = withoutPrefix;
+    if (safeGroupName && !safeGroupName.includes('/') && !safeGroupName.includes('、')) {
+        if (body === safeGroupName) {
+            body = '';
+        } else if (body.startsWith(safeGroupName)) {
+            body = body.slice(safeGroupName.length).trim();
+        } else if (body.endsWith(safeGroupName)) {
+            body = body.slice(0, body.length - safeGroupName.length).trim();
+        } else if (body.includes(safeGroupName)) {
+            body = body.replace(safeGroupName, '').trim();
+        }
+    }
+
+    body = body
+        .replace(/^[（(]/, '')
+        .replace(/[）)]$/, '')
+        .replace(/[）)][（(]/g, '·')
+        .replace(/[（）()]/g, '·')
+        .replace(/·+/g, '·')
+        .replace(/^·|·$/g, '')
+        .trim();
+
+    // 检查是否存在去掉前缀后同名的成员，若有则保留系列前缀（如 斗2 / 斗3）
+    const baseOf = (k) => String(k || '').replace(/^【[^】]+】/, '').trim();
+    const myNoPrefix = baseOf(raw);
+    const hasPrefixCollision = allMembers.some((other) => other !== raw && baseOf(other) === myNoPrefix);
+
+    if (!body) {
+        return hasPrefixCollision && prefix ? prefix : '默认';
+    }
+    return hasPrefixCollision && prefix ? `${prefix}·${body}` : body;
+}
+
+export function computeEffectiveVariantGroups(characterPresets = {}, paraSettings = {}) {
+    const presets = characterPresets && typeof characterPresets === 'object' ? characterPresets : {};
+    const validKeys = Object.keys(presets);
+    const validKeySet = new Set(validKeys);
+
+    const rawCustom = Array.isArray(paraSettings?.charVariantGroups) ? paraSettings.charVariantGroups : [];
+    const customGroups = rawCustom
+        .filter((g) => g && typeof g === 'object' && typeof g.name === 'string' && g.name.trim())
+        .map((g, i) => {
+            const seen = new Set();
+            const members = (Array.isArray(g.members) ? g.members : []).filter((m) => {
+                if (typeof m !== 'string' || !validKeySet.has(m) || seen.has(m)) return false;
+                seen.add(m);
+                return true;
+            });
+            return {
+                id: String(g.id || `custom_${i}_${g.name.trim()}`),
+                name: g.name.trim(),
+                members,
+                source: 'custom',
+            };
+        })
+        .filter((g) => g.members.length >= 2);
+
+    const claimed = new Set();
+    for (const g of customGroups) {
+        for (const m of g.members) claimed.add(m);
+    }
+
+    const hiddenAutoKeys = new Set(
+        Array.isArray(paraSettings?.hiddenAutoVariantKeys)
+            ? paraSettings.hiddenAutoVariantKeys.filter((k) => typeof k === 'string')
+            : [],
+    );
+
+    // Union-Find 自动识别：相同 nameCN 或相同去括号基础名合并为一组
+    const unclaimed = validKeys.filter((k) => !claimed.has(k));
+    const parent = new Map(unclaimed.map((k) => [k, k]));
+    const find = (x) => {
+        let r = x;
+        while (parent.get(r) !== r) r = parent.get(r);
+        let cur = x;
+        while (parent.get(cur) !== r) {
+            const next = parent.get(cur);
+            parent.set(cur, r);
+            cur = next;
+        }
+        return r;
+    };
+    const union = (a, b) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const byNameCN = new Map();
+    const byBaseName = new Map();
+    for (const k of unclaimed) {
+        const cn = String(presets[k]?.nameCN || '').trim();
+        if (cn && cn.length >= 2) {
+            if (!byNameCN.has(cn)) byNameCN.set(cn, []);
+            byNameCN.get(cn).push(k);
+        }
+        const base = getVariantBaseName(k);
+        if (base && base.length >= 2) {
+            if (!byBaseName.has(base)) byBaseName.set(base, []);
+            byBaseName.get(base).push(k);
+        }
+    }
+    for (const arr of byNameCN.values()) {
+        for (let i = 1; i < arr.length; i++) union(arr[0], arr[i]);
+    }
+    for (const arr of byBaseName.values()) {
+        for (let i = 1; i < arr.length; i++) union(arr[0], arr[i]);
+    }
+
+    const clusters = new Map();
+    for (const k of unclaimed) {
+        const r = find(k);
+        if (!clusters.has(r)) clusters.set(r, []);
+        clusters.get(r).push(k);
+    }
+
+    const autoGroups = [];
+    for (const members of clusters.values()) {
+        if (members.length < 2) continue;
+        members.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+        // 取最常见的非空基础名或 nameCN 作为分组名
+        const baseCounts = new Map();
+        for (const m of members) {
+            const b = getVariantBaseName(m);
+            if (b) baseCounts.set(b, (baseCounts.get(b) || 0) + 1);
+        }
+        const cnCounts = new Map();
+        for (const m of members) {
+            const cn = String(presets[m]?.nameCN || '').trim();
+            if (cn) cnCounts.set(cn, (cnCounts.get(cn) || 0) + 1);
+        }
+        const pickTop = (map) => {
+            let best = '';
+            let bestN = -1;
+            let bestLen = Infinity;
+            for (const [label, n] of map.entries()) {
+                if (n > bestN || (n === bestN && label.length < bestLen)) {
+                    best = label;
+                    bestN = n;
+                    bestLen = label.length;
+                }
+            }
+            return best;
+        };
+        const name = pickTop(cnCounts) || pickTop(baseCounts) || members[0];
+        const id = `auto:${name}:${members[0]}`;
+        if (hiddenAutoKeys.has(id)) continue;
+        autoGroups.push({
+            id,
+            name,
+            members,
+            source: 'auto',
+        });
+    }
+
+    autoGroups.sort((a, b) => {
+        if (b.members.length !== a.members.length) return b.members.length - a.members.length;
+        return a.name.localeCompare(b.name, 'zh-CN');
+    });
+
+    return {
+        groups: [...customGroups, ...autoGroups],
+        customGroups,
+        autoGroups,
+        hiddenAutoKeys: [...hiddenAutoKeys],
+    };
+}
+
+export function applyVariantSwitchToList(currentItems, groupMembers, targetKey) {
+    const items = Array.isArray(currentItems) ? currentItems.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const memberSet = new Set(Array.isArray(groupMembers) ? groupMembers : []);
+    if (!targetKey || !memberSet.has(targetKey)) {
+        return { nextItems: items, replaced: [] };
+    }
+
+    let insertAt = -1;
+    const replaced = [];
+    const nextItems = [];
+    for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (memberSet.has(it)) {
+            if (insertAt === -1) insertAt = nextItems.length;
+            if (it !== targetKey) replaced.push(it);
+            continue;
+        }
+        nextItems.push(it);
+    }
+
+    if (insertAt === -1) {
+        nextItems.push(targetKey);
+    } else {
+        nextItems.splice(insertAt, 0, targetKey);
+    }
+
+    return { nextItems, replaced };
+}
+
 export function parseEnableListItems(rawText) {
     return String(rawText || '')
         .split(/\r?\n/)
@@ -1863,7 +2126,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.17',
+    pluginVersion = '1.4.18',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2720,7 +2983,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.17',
+    pluginVersion = '1.4.18',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -2751,6 +3014,14 @@ export function openChatu8LiteHub({
         if (savedMode === 'full' || savedMode === 'simple') uiMode = savedMode;
     } catch {
         uiMode = 'simple';
+    }
+    const LITE_THEME_STORAGE_KEY = 'chatu8_lite_theme';
+    let liteTheme = 'paper';
+    try {
+        const savedTheme = localStorage.getItem(LITE_THEME_STORAGE_KEY);
+        if (savedTheme === 'paper' || savedTheme === 'default') liteTheme = savedTheme;
+    } catch {
+        liteTheme = 'paper';
     }
     const getFoldOpenAttr = () => (uiMode === 'full' ? 'open' : '');
     const wrapOverflowMenu = (innerButtonsHtml, title = '更多预设操作') => `
@@ -2825,6 +3096,7 @@ export function openChatu8LiteHub({
     const modal = document.createElement('div');
     modal.className = 'st-chatu8-para-modal st-chatu8-lite-modal';
     modal.dataset.uiMode = uiMode;
+    modal.dataset.liteTheme = liteTheme;
 
     modal.innerHTML = `
         <div class="st-chatu8-para-modal-header st-chatu8-lite-header">
@@ -2836,6 +3108,9 @@ export function openChatu8LiteHub({
                 <span class="st-chatu8-para-modal-subtitle st-chatu8-lite-header-sub">仅保留 NovelAI 绘图 · 角色 · LLM · 正则核心设置</span>
             </div>
             <div class="st-chatu8-para-modal-header-actions">
+                <button type="button" class="st-chatu8-para-mini-btn st-chatu8-lite-theme-btn" data-action="toggle-lite-theme" title="切换界面主题：信纸 / 默认">
+                    <span>${liteTheme === 'paper' ? '📜 信纸' : '💜 默认'}</span>
+                </button>
                 <div class="st-chatu8-lite-mode-switch" role="group" aria-label="界面密度切换" title="简洁模式收起低频选项；完整模式一键展开全部设置（零功能丢失）">
                     <button type="button" class="st-chatu8-lite-mode-btn ${uiMode === 'simple' ? 'active' : ''}" data-set-ui-mode="simple">简洁</button>
                     <button type="button" class="st-chatu8-lite-mode-btn ${uiMode === 'full' ? 'active' : ''}" data-set-ui-mode="full">完整</button>
@@ -2929,6 +3204,24 @@ export function openChatu8LiteHub({
         });
     });
 
+    const syncLiteTheme = (nextTheme) => {
+        liteTheme = nextTheme === 'default' ? 'default' : 'paper';
+        modal.dataset.liteTheme = liteTheme;
+        try {
+            localStorage.setItem(LITE_THEME_STORAGE_KEY, liteTheme);
+        } catch {
+            // ignore storage errors
+        }
+        const labelSpan = modal.querySelector('[data-action="toggle-lite-theme"] span');
+        if (labelSpan) {
+            labelSpan.textContent = liteTheme === 'paper' ? '📜 信纸' : '💜 默认';
+        }
+    };
+
+    modal.querySelector('[data-action="toggle-lite-theme"]')?.addEventListener('click', () => {
+        syncLiteTheme(liteTheme === 'paper' ? 'default' : 'paper');
+    });
+
     // 统一委托处理全部「⋯」更多操作浮层菜单
     modal.addEventListener('click', (e) => {
         const trigger = e.target.closest('[data-action="toggle-more-menu"]');
@@ -2976,10 +3269,75 @@ export function openChatu8LiteHub({
     modal.querySelector('[data-role="lite-close"]')?.addEventListener('click', closeModal);
     modal.querySelector('[data-role="lite-done"]')?.addEventListener('click', closeModal);
     modal.querySelector('[data-role="lite-refresh"]')?.addEventListener('click', () => {
-        renderActiveTab();
+        liteTabSnapCache.clear();
+        hasNormalizedCharPhotosOnce = false;
+        renderActiveTab(true).then(() => prewarmOtherTabs());
         toastr.info('已同步智绘姬最新配置状态', '智绘姬·NAI 极简前端');
     });
+    const lastSnapReaders = {};
+    let bgRevalidateTimer = null;
+    let bgRevalidateSeq = 0;
+
+    const isUserBusyEditing = () => {
+        const ae = document.activeElement;
+        if (ae && bodyEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName)) {
+            return true;
+        }
+        return Boolean(bodyEl.querySelector('[data-user-dirty="1"]'));
+    };
+
+    const cancelBackgroundRevalidate = () => {
+        bgRevalidateSeq++;
+        if (bgRevalidateTimer) {
+            clearTimeout(bgRevalidateTimer);
+            bgRevalidateTimer = null;
+        }
+    };
+
+    const scheduleBackgroundRevalidate = (tabName) => {
+        cancelBackgroundRevalidate();
+        const reader = lastSnapReaders[tabName];
+        if (typeof reader !== 'function' || !isBackendDomMounted()) return;
+        const mySeq = bgRevalidateSeq;
+
+        bgRevalidateTimer = setTimeout(async () => {
+            bgRevalidateTimer = null;
+            if (mySeq !== bgRevalidateSeq || currentTab !== tabName || !bodyEl.isConnected) return;
+            if (isUserBusyEditing()) return;
+
+            const prevSnap = liteTabSnapCache.get(tabName);
+            let prevJson = '';
+            try {
+                prevJson = prevSnap ? JSON.stringify(prevSnap) : '';
+            } catch {
+                return;
+            }
+
+            try {
+                const freshSnap = await reader();
+                if (!freshSnap || mySeq !== bgRevalidateSeq || currentTab !== tabName || !bodyEl.isConnected) return;
+                const freshJson = JSON.stringify(freshSnap);
+                if (freshJson === prevJson) return;
+
+                // 检测到原版智绘姬配置已变化：静默更新缓存；若用户没在输入则无感刷新视图
+                liteTabSnapCache.set(tabName, freshSnap);
+                if (isUserBusyEditing()) return;
+
+                if (tabName === 'nai') await renderNaiTab({ force: false });
+                else if (tabName === 'character') await renderCharacterTab({ force: false });
+                else if (tabName === 'llm') await renderLlmTab({ force: false });
+                else if (tabName === 'regex') await renderRegexTab({ force: false });
+                await refreshFooterStatus();
+            } catch {
+                // 后台静默同步失败时不打扰用户
+            }
+        }, 180);
+    };
+
     modal.querySelector('[data-role="open-native-chatu8"]')?.addEventListener('click', () => {
+        cancelBackgroundRevalidate();
+        liteTabSnapCache.clear();
+        hasNormalizedCharPhotosOnce = false;
         const mapTab = {
             quickstart: 'novelai',
             nai: 'novelai',
@@ -3016,18 +3374,14 @@ export function openChatu8LiteHub({
             statusEl.textContent = '⚠️ 智绘姬面板尚未就绪（仍可导入/导出配置）';
             return;
         }
-        let scriptOn = true;
-        let modeVal = '';
-        let modelVal = '';
-        let effortVal = 'high';
-        await withChatu8BackendTab('main', () => {
-            scriptOn = Boolean(readInput('scriptEnabled', true));
-            modeVal = String(readInput('mode', ''));
-        });
-        await withChatu8BackendTab('novelai', () => {
-            modelVal = String(readInput('novelaimode', ''));
-            effortVal = String(readInput('novelai_v5_effort', chatu8.novelai_v5_effort || 'high'));
-        });
+        const memBool = (v, fallback = false) => {
+            if (v === undefined || v === null || v === '') return fallback;
+            return v === true || v === 'true';
+        };
+        const scriptOn = memBool(chatu8.scriptEnabled, true);
+        const modeVal = String(chatu8.mode || '');
+        const modelVal = String(chatu8.novelaimode || '');
+        const effortVal = String(chatu8.novelai_v5_effort || 'high');
         if (!scriptOn) {
             statusEl.textContent = '⚪ 智绘姬总开关已关闭（可在「正则与触发」页顶部开启）';
         } else {
@@ -3037,52 +3391,44 @@ export function openChatu8LiteHub({
                 ? `🟢 当前渠道：NovelAI${modelVal ? ` · ${modelVal}${effortSuffix}` : ''}`
                 : `🟠 当前渠道为「${modeVal || '未知'}」（可在下方一键切回 NovelAI）`;
         }
-        // 若当前停留在角色页或 NAI 页，确保后台停留在对应子页签以维持实时监听
-        if (currentTab === 'character') {
-            await withChatu8BackendTab('character', () => {});
-        } else if (currentTab === 'nai') {
-            await withChatu8BackendTab('novelai', () => {});
-        }
     }
 
     // ------------------------------------------------------------------------
     // Tab 1: 🚀 快速上手 & 脱敏配置包
     // ------------------------------------------------------------------------
     async function renderQuickstartTab() {
-        let scriptEnabled = true;
-        let modeVal = 'novelai';
-        let naiKey = '';
-        let naiModel = '';
-        let naiPreset = '';
-        let llmProfile = { value: '', options: [] };
-        let llmUrl = '';
-        let llmKey = '';
-        let llmModel = '';
+        const memBool = (v, fallback = false) => {
+            if (v === undefined || v === null || v === '') return fallback;
+            return v === true || v === 'true';
+        };
+        const mem = getChatu8Settings() || {};
+        const scriptEnabled = memBool(mem.scriptEnabled, true);
+        const modeVal = String(mem.mode || 'novelai');
+        const naiKey = String(mem.novelaiApi || '');
+        const naiModel = String(mem.novelaimode || '');
+        const naiPreset = String(mem.yusheid_novelai || '');
 
-        if (isBackendDomMounted()) {
-            await withChatu8BackendTab('main', () => {
-                scriptEnabled = Boolean(readInput('scriptEnabled', true));
-                modeVal = String(readInput('mode', 'novelai'));
-            });
-            await withChatu8BackendTab('novelai', () => {
-                const mem = getChatu8Settings() || {};
-                naiKey = String(readInput('novelaiApi', '') || mem.novelaiApi || '');
-                naiModel = String(readInput('novelaimode', '') || mem.novelaimode || '');
-                naiPreset = String(readInput('yusheid_novelai', '') || mem.yusheid_novelai || '');
-            });
-            await withChatu8BackendTab('llm', () => {
-                llmProfile = readSelect('ch-llm_profile_select');
-                llmUrl = String(readInput('ch-llm_api_url', ''));
-                llmKey = String(readInput('ch-llm_api_key', ''));
-                llmModel = String(readInput('ch-llm_model_input', ''));
-                const backendModelSel = readSelect('ch-llm_model_select');
-                const backendModels = (backendModelSel?.options || [])
-                    .map((o) => String(o.value || '').trim())
-                    .filter(Boolean);
-                if (backendModels.length > 0) {
-                    quickstartPulledModels = Array.from(new Set([...backendModels, ...quickstartPulledModels]));
-                }
-            });
+        // 直接从内存读取 LLM 档案列表与当前配置（0 延迟秒开，不再切 3 次隐藏页签）
+        const llmProfilesObj = mem.llm_profiles && typeof mem.llm_profiles === 'object' ? mem.llm_profiles : {};
+        const llmProfileKeys = Object.keys(llmProfilesObj);
+        const activeLlmName = String(mem.current_llm_profile || llmProfileKeys[0] || '');
+        const activeLlmObj = llmProfilesObj[activeLlmName] || {};
+        const llmProfile = {
+            value: activeLlmName,
+            options: llmProfileKeys.map((name) => ({ value: name, label: name })),
+        };
+        const llmUrl = String(activeLlmObj.api_url || '');
+        const llmKey = String(activeLlmObj.api_key || '');
+        const llmModel = String(activeLlmObj.model || '');
+
+        const existingModelSel = document.getElementById('ch-llm_model_select');
+        if (existingModelSel && existingModelSel.options?.length > 0) {
+            const backendModels = [...existingModelSel.options]
+                .map((o) => String(o.value || '').trim())
+                .filter(Boolean);
+            if (backendModels.length > 0) {
+                quickstartPulledModels = Array.from(new Set([...backendModels, ...quickstartPulledModels]));
+            }
         }
 
         const hasNaiKey = naiKey.trim().length >= 8;
@@ -3763,18 +4109,15 @@ export function openChatu8LiteHub({
     // ------------------------------------------------------------------------
     // Tab 2: 🎨 NAI 绘图核心调参
     // ------------------------------------------------------------------------
-    async function renderNaiTab() {
+    async function renderNaiTab({ force = true, preloadOnly = false } = {}) {
         if (!isBackendDomMounted()) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
 
-        let currentMode = 'novelai';
-        await withChatu8BackendTab('main', () => {
-            currentMode = String(readInput('mode', 'novelai'));
-        });
+        const currentMode = String(getChatu8Settings()?.mode || 'novelai');
 
-        const snap = await withChatu8BackendTab('novelai', () => ({
+        const readNaiSnap = () => withChatu8BackendTab('novelai', () => ({
             apiKey: readInput('novelaiApi', ''),
             site: readSelect('novelaisite'),
             otherSite: readInput('novelaiOtherSite', ''),
@@ -3803,11 +4146,19 @@ export function openChatu8LiteHub({
             ucp: readSelect('UCP_novelai'),
             quota: readNaiQuotaState(),
         }));
+        lastSnapReaders.nai = readNaiSnap;
+
+        let snap = !force && liteTabSnapCache.has('nai') ? liteTabSnapCache.get('nai') : null;
+        if (!snap) {
+            snap = await readNaiSnap();
+            if (snap) liteTabSnapCache.set('nai', snap);
+        }
 
         if (!snap) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
+        if (preloadOnly) return;
 
         // 双重保险：直接与 extension_settings.st_chatu8.yushe 内存源数据对齐，哪怕后台 DOM 尚未水合也绝不显示空白画师串
         const chatu8Mem = getChatu8Settings() || {};
@@ -4204,6 +4555,7 @@ export function openChatu8LiteHub({
                     delete el.dataset.userDirty;
                     await delay(50);
                 });
+                liteTabSnapCache.delete('nai');
                 if (el.dataset.rerenderOnChange) {
                     await renderNaiTab();
                     await refreshFooterStatus();
@@ -4558,15 +4910,18 @@ export function openChatu8LiteHub({
         }, 420);
     }
 
-    async function renderCharacterTab() {
-        stopCharLiveSync();
+    async function renderCharacterTab({ force = true, preloadOnly = false } = {}) {
+        if (!preloadOnly) stopCharLiveSync();
         if (!isBackendDomMounted()) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
-        normalizeChatu8PresetPhotoFields(getChatu8Settings(), { pruneToActiveOnly: false });
+        if (!preloadOnly && (!hasNormalizedCharPhotosOnce || force)) {
+            normalizeChatu8PresetPhotoFields(getChatu8Settings(), { pruneToActiveOnly: false });
+            hasNormalizedCharPhotosOnce = true;
+        }
 
-        const snap = await withChatu8BackendTab('character', () => ({
+        const readCharacterSnap = () => withChatu8BackendTab('character', () => ({
             // 1. 角色预览图 & 照片参考 + 全部正背面外貌字段
             charPreset: readSelect('character_preset_id'),
             charPhoto: readPhotoPreviewState('char_photo_preview'),
@@ -4619,11 +4974,19 @@ export function openChatu8LiteHub({
             enableOutfitList: readInput('outfit_enable_list', ''),
             enableOutfitSelector: readSelect('outfit_enable_selector'),
         }));
+        lastSnapReaders.character = readCharacterSnap;
+
+        let snap = !force && liteTabSnapCache.has('character') ? liteTabSnapCache.get('character') : null;
+        if (!snap) {
+            snap = await readCharacterSnap();
+            if (snap) liteTabSnapCache.set('character', snap);
+        }
 
         if (!snap) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
+        if (preloadOnly) return;
 
         const charGallery = getPresetPhotoGalleryInfo('char', snap.charPreset.value, getChatu8Settings());
         const outfitGallery = getPresetPhotoGalleryInfo('outfit', snap.outfitPreset.value, getChatu8Settings());
@@ -4636,6 +4999,55 @@ export function openChatu8LiteHub({
         const enableCharCandidates = collectTagCandidates(snap.enableCharSelector, snap.charPreset);
         const commonCharCandidates = collectTagCandidates(snap.commonCharSelector, snap.charPreset);
         const enableOutfitCandidates = collectTagCandidates(snap.enableOutfitSelector, snap.outfitPreset);
+
+        const enableItemsList = currentCharSubTab === 'enable' ? parseEnableListItems(snap.enableCharList) : [];
+        const enableItemsSet = new Set(enableItemsList);
+        const variantData = currentCharSubTab === 'enable'
+            ? computeEffectiveVariantGroups(getChatu8Settings()?.characterPresets || {}, getParaSettings())
+            : { groups: [], customGroups: [], autoGroups: [], hiddenAutoKeys: [] };
+        const visibleVariantGroups = currentCharSubTab === 'enable'
+            ? variantData.groups.filter((g) => g.members.some((m) => enableItemsSet.has(m)))
+            : [];
+        const variantSwitcherHtml = currentCharSubTab === 'enable' ? `
+            <div class="st-chatu8-lite-variant-box" data-role="variant-switcher-box">
+                <div class="st-chatu8-lite-variant-head">
+                    <div class="st-chatu8-lite-variant-title-row">
+                        <span class="st-chatu8-lite-variant-title">🔄 多形态快速切换</span>
+                        <span class="st-chatu8-lite-variant-badge">${visibleVariantGroups.length} 组</span>
+                    </div>
+                    <button type="button" class="st-chatu8-para-mini-btn" data-action="manage-variant-groups" title="自定义合并平行角色（如 唐舞琳+唐舞灵、霍雨儿+霍雨瞳）">⚙️ 管理/自定义分组</button>
+                </div>
+                ${visibleVariantGroups.length > 0 ? `
+                    <div class="st-chatu8-lite-variant-rows">
+                        ${visibleVariantGroups.map((g) => {
+                            const activeMembers = g.members.filter((m) => enableItemsSet.has(m));
+                            const hasConflict = activeMembers.length > 1;
+                            return `
+                                <div class="st-chatu8-lite-variant-row ${hasConflict ? 'has-conflict' : ''}">
+                                    <span class="st-chatu8-lite-variant-name" title="${escapeHtml(g.source === 'custom' ? '自定义互斥分组' : '自动识别同名分组')}${hasConflict ? '（警告：当前同时启用了多个形态）' : ''}">
+                                        ${g.source === 'custom' ? '<span class="st-chatu8-lite-variant-custom-dot" title="自定义分组">●</span>' : ''}${escapeHtml(g.name)}${hasConflict ? ` <span class="st-chatu8-lite-variant-warn" title="当前同时启用了 ${activeMembers.length} 个形态，点击任一按钮自动只保留它">⚠${activeMembers.length}</span>` : ''}
+                                    </span>
+                                    <div class="st-chatu8-lite-variant-pills">
+                                        ${g.members.map((m) => {
+                                            const active = enableItemsSet.has(m);
+                                            const label = getVariantShortLabel(m, g.name, g.members);
+                                            const gInfo = getPresetPhotoGalleryInfo('char', m, getChatu8Settings());
+                                            const coverId = gInfo.imageIds[gInfo.currentIndex] || '';
+                                            const thumbHtml = coverId
+                                                ? `<img class="st-chatu8-lite-variant-thumb" data-variant-thumb-id="${escapeHtml(coverId)}" data-variant-thumb-name="${escapeHtml(m)}" alt="" title="点击/悬停查看立绘预览" />`
+                                                : '';
+                                            return `<button type="button" class="st-chatu8-lite-variant-pill ${active ? 'is-active' : ''} ${coverId ? 'has-thumb' : ''}" data-variant-group-id="${escapeHtml(g.id)}" data-variant-target="${escapeHtml(m)}" data-variant-cover-id="${escapeHtml(coverId)}" title="${escapeHtml(m)}${active ? '（当前已启用）' : '（点击切换为此形态）'}">${thumbHtml}<span class="st-chatu8-lite-variant-pill-label">${active ? '✓ ' : ''}${escapeHtml(label)}</span></button>`;
+                                        }).join('')}
+                                    </div>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                ` : `
+                    <div class="st-chatu8-lite-variant-empty">当前名单暂无匹配的多形态角色，点击右上「管理/自定义分组」可自由建组或合并平行角色。</div>
+                `}
+            </div>
+        ` : '';
 
         bodyEl.innerHTML = `
             <div class="st-chatu8-lite-subtabs">
@@ -4995,11 +5407,15 @@ export function openChatu8LiteHub({
                         </div>
                     </div>
 
-                    <div class="st-chatu8-lite-secret-row" style="margin:8px 0;">
-                        <select class="st-chatu8-lite-select" data-char-bind="character_enable_preset_id" data-rerender-on-change="1">
+                    <div class="st-chatu8-lite-enable-hero-bar">
+                        <span class="st-chatu8-lite-enable-hero-label">当前启用</span>
+                        <select class="st-chatu8-lite-select st-chatu8-lite-enable-hero-select" data-char-bind="character_enable_preset_id" data-rerender-on-change="1">
                             ${renderOptionsHtml(snap.enablePreset, '默认启用方案')}
                         </select>
+                        <span class="st-chatu8-lite-enable-hero-count">${enableItemsList.length} 人</span>
                     </div>
+
+                    ${variantSwitcherHtml}
 
                     <div class="st-chatu8-lite-grid-2" style="margin-bottom:10px;">
                         <div class="st-chatu8-lite-field">
@@ -5029,55 +5445,65 @@ export function openChatu8LiteHub({
                     })}
                 </div>
 
-                <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-row-between">
-                        <div class="st-chatu8-lite-card-title">🌟 全局通用角色启用列表（跨卡常驻角色）</div>
-                        <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_common_new" data-skip-flush="1">新建</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_common_delete" data-skip-flush="1">删除方案</button>
-                            <button type="button" class="st-chatu8-para-btn cancel" data-char-click="character_common_update" style="padding:5px 12px;font-size:12.5px;">💾 保存通用角色</button>
+                <details class="st-chatu8-lite-card st-chatu8-lite-global-fold">
+                    <summary class="st-chatu8-lite-fold-summary st-chatu8-lite-global-fold-summary">
+                        <span class="st-chatu8-lite-card-title">🌟 全局通用角色启用列表（跨卡常驻角色）</span>
+                        <span class="st-chatu8-lite-fold-hint">${escapeHtml(snap.commonCharPreset?.value || '默认')} · ${parseEnableListItems(snap.commonCharList).length} 人</span>
+                    </summary>
+                    <div class="st-chatu8-lite-global-fold-body">
+                        <div class="st-chatu8-lite-row-between" style="justify-content:flex-end;margin-bottom:6px;">
+                            <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_common_new" data-skip-flush="1">新建</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="character_common_delete" data-skip-flush="1">删除方案</button>
+                                <button type="button" class="st-chatu8-para-btn cancel" data-char-click="character_common_update" style="padding:5px 12px;font-size:12.5px;">💾 保存通用角色</button>
+                            </div>
                         </div>
+                        <div class="st-chatu8-lite-secret-row" style="margin:8px 0;">
+                            <select class="st-chatu8-lite-select" data-char-bind="character_common_preset_id" data-rerender-on-change="1">
+                                ${renderOptionsHtml(snap.commonCharPreset, '默认通用角色方案')}
+                            </select>
+                        </div>
+                        ${renderTagBoxEditorHtml({
+                            listId: 'character_common_list',
+                            rawValue: snap.commonCharList,
+                            candidates: commonCharCandidates,
+                            refreshBtnId: 'character_common_refresh',
+                            itemKind: 'char',
+                            pickerPlaceholder: '➕ 从角色库点选加入跨卡通用角色...',
+                            inputPlaceholder: '或手动输入常驻角色名回车添加...',
+                        })}
                     </div>
-                    <div class="st-chatu8-lite-secret-row" style="margin:8px 0;">
-                        <select class="st-chatu8-lite-select" data-char-bind="character_common_preset_id" data-rerender-on-change="1">
-                            ${renderOptionsHtml(snap.commonCharPreset, '默认通用角色方案')}
-                        </select>
-                    </div>
-                    ${renderTagBoxEditorHtml({
-                        listId: 'character_common_list',
-                        rawValue: snap.commonCharList,
-                        candidates: commonCharCandidates,
-                        refreshBtnId: 'character_common_refresh',
-                        itemKind: 'char',
-                        pickerPlaceholder: '➕ 从角色库点选加入跨卡通用角色...',
-                        inputPlaceholder: '或手动输入常驻角色名回车添加...',
-                    })}
-                </div>
+                </details>
 
-                <div class="st-chatu8-lite-card">
-                    <div class="st-chatu8-lite-row-between">
-                        <div class="st-chatu8-lite-card-title">👗 通用启用服装列表</div>
-                        <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_enable_new" data-skip-flush="1">新建</button>
-                            <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_enable_delete" data-skip-flush="1">删除方案</button>
-                            <button type="button" class="st-chatu8-para-btn cancel" data-char-click="outfit_enable_update" style="padding:5px 12px;font-size:12.5px;">💾 保存通用服装</button>
+                <details class="st-chatu8-lite-card st-chatu8-lite-global-fold">
+                    <summary class="st-chatu8-lite-fold-summary st-chatu8-lite-global-fold-summary">
+                        <span class="st-chatu8-lite-card-title">👗 通用启用服装列表</span>
+                        <span class="st-chatu8-lite-fold-hint">${escapeHtml(snap.enableOutfitPreset?.value || '默认')} · ${parseEnableListItems(snap.enableOutfitList).length} 套</span>
+                    </summary>
+                    <div class="st-chatu8-lite-global-fold-body">
+                        <div class="st-chatu8-lite-row-between" style="justify-content:flex-end;margin-bottom:6px;">
+                            <div class="st-chatu8-lite-secret-row" style="flex-wrap:wrap;">
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_enable_new" data-skip-flush="1">新建</button>
+                                <button type="button" class="st-chatu8-para-mini-btn" data-char-click="outfit_enable_delete" data-skip-flush="1">删除方案</button>
+                                <button type="button" class="st-chatu8-para-btn cancel" data-char-click="outfit_enable_update" style="padding:5px 12px;font-size:12.5px;">💾 保存通用服装</button>
+                            </div>
                         </div>
+                        <div class="st-chatu8-lite-secret-row" style="margin:8px 0;">
+                            <select class="st-chatu8-lite-select" data-char-bind="outfit_enable_preset_id" data-rerender-on-change="1">
+                                ${renderOptionsHtml(snap.enableOutfitPreset, '默认通用服装方案')}
+                            </select>
+                        </div>
+                        ${renderTagBoxEditorHtml({
+                            listId: 'outfit_enable_list',
+                            rawValue: snap.enableOutfitList,
+                            candidates: enableOutfitCandidates,
+                            refreshBtnId: 'outfit_enable_refresh',
+                            itemKind: 'outfit',
+                            pickerPlaceholder: '➕ 从服装库点选加入通用服装...',
+                            inputPlaceholder: '或手动输入服装名回车添加...',
+                        })}
                     </div>
-                    <div class="st-chatu8-lite-secret-row" style="margin:8px 0;">
-                        <select class="st-chatu8-lite-select" data-char-bind="outfit_enable_preset_id" data-rerender-on-change="1">
-                            ${renderOptionsHtml(snap.enableOutfitPreset, '默认通用服装方案')}
-                        </select>
-                    </div>
-                    ${renderTagBoxEditorHtml({
-                        listId: 'outfit_enable_list',
-                        rawValue: snap.enableOutfitList,
-                        candidates: enableOutfitCandidates,
-                        refreshBtnId: 'outfit_enable_refresh',
-                        itemKind: 'outfit',
-                        pickerPlaceholder: '➕ 从服装库点选加入通用服装...',
-                        inputPlaceholder: '或手动输入服装名回车添加...',
-                    })}
-                </div>
+                </details>
             ` : ''}
         `;
 
@@ -5472,7 +5898,7 @@ export function openChatu8LiteHub({
         bodyEl.querySelectorAll('[data-char-sub]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 currentCharSubTab = btn.dataset.charSub;
-                renderCharacterTab();
+                renderCharacterTab({ force: false });
             });
         });
 
@@ -5487,6 +5913,7 @@ export function openChatu8LiteHub({
                     delete el.dataset.userDirty;
                     await delay(55);
                 });
+                liteTabSnapCache.delete('character');
                 if (el.dataset.rerenderOnChange) {
                     await renderCharacterTab();
                 }
@@ -5726,6 +6153,459 @@ export function openChatu8LiteHub({
             });
         });
 
+        // 多形态 / 互斥平行角色一键切换 & 自定义分组管理弹窗
+        if (currentCharSubTab === 'enable') {
+            const openVariantGroupsManagerModal = () => {
+                document.querySelector('.st-chatu8-lite-vg-overlay')?.remove();
+
+                const vgOverlay = document.createElement('div');
+                vgOverlay.className = 'st-chatu8-para-overlay st-chatu8-lite-vg-overlay';
+                const vgModal = document.createElement('div');
+                vgModal.className = 'st-chatu8-para-modal st-chatu8-lite-vg-modal';
+                vgModal.dataset.liteTheme = liteTheme;
+                vgOverlay.appendChild(vgModal);
+
+                let editingGroup = null; // null = list view, object = edit/create view
+                let isClosing = false;
+
+                const closeVg = async (shouldRerender = false) => {
+                    if (isClosing) return;
+                    isClosing = true;
+                    vgOverlay.remove();
+                    if (shouldRerender) {
+                        await renderCharacterTab({ force: false });
+                    }
+                };
+
+                const ensureParaArrays = () => {
+                    const ps = getParaSettings();
+                    if (!Array.isArray(ps.charVariantGroups)) ps.charVariantGroups = [];
+                    if (!Array.isArray(ps.hiddenAutoVariantKeys)) ps.hiddenAutoVariantKeys = [];
+                    return ps;
+                };
+
+                const renderListView = () => {
+                    const presets = getChatu8Settings()?.characterPresets || {};
+                    const ps = ensureParaArrays();
+                    const data = computeEffectiveVariantGroups(presets, ps);
+
+                    const renderGroupRow = (g) => {
+                        const memberPreview = g.members
+                            .map((m) => getVariantShortLabel(m, g.name, g.members))
+                            .join(' / ');
+                        return `
+                            <div class="st-chatu8-lite-vg-item">
+                                <div class="st-chatu8-lite-vg-item-info">
+                                    <div class="st-chatu8-lite-vg-item-head">
+                                        <span class="st-chatu8-lite-vg-item-name">${escapeHtml(g.name)}</span>
+                                        <span class="st-chatu8-lite-vg-tag ${g.source === 'custom' ? 'is-custom' : ''}">${g.source === 'custom' ? '自定义' : '自动'} · ${g.members.length} 项</span>
+                                    </div>
+                                    <div class="st-chatu8-lite-vg-item-members" title="${escapeHtml(g.members.join('、'))}">${escapeHtml(memberPreview)}</div>
+                                </div>
+                                <div class="st-chatu8-lite-vg-item-actions">
+                                    <button type="button" class="st-chatu8-para-mini-btn" data-vg-edit="${escapeHtml(g.id)}">${g.source === 'custom' ? '编辑' : '合并/编辑'}</button>
+                                    ${g.source === 'custom'
+                                        ? `<button type="button" class="st-chatu8-para-mini-btn danger-mini" data-vg-delete="${escapeHtml(g.id)}">删除</button>`
+                                        : `<button type="button" class="st-chatu8-para-mini-btn" data-vg-hide="${escapeHtml(g.id)}">隐藏</button>`}
+                                </div>
+                            </div>
+                        `;
+                    };
+
+                    vgModal.innerHTML = `
+                        <div class="st-chatu8-para-modal-header">
+                            <div class="st-chatu8-para-modal-title">
+                                <span>🔄 多形态 / 互斥角色分组管理</span>
+                                <span class="st-chatu8-para-modal-subtitle">可把平行时空角色（如 唐舞琳+唐舞灵、霍雨儿+霍雨瞳）合并为一组</span>
+                            </div>
+                            <div class="st-chatu8-para-modal-header-actions">
+                                <button type="button" class="st-chatu8-para-close-btn" data-vg-close="1" title="关闭">&times;</button>
+                            </div>
+                        </div>
+                        <div class="st-chatu8-para-modal-body st-chatu8-lite-vg-body">
+                            <div class="st-chatu8-lite-vg-toolbar">
+                                <button type="button" class="st-chatu8-para-btn primary" data-vg-new="1" style="padding:6px 12px;font-size:12.5px;">➕ 新建自定义分组</button>
+                                ${data.hiddenAutoKeys.length > 0
+                                    ? `<button type="button" class="st-chatu8-para-mini-btn" data-vg-restore-auto="1">↺ 恢复隐藏的自动分组 (${data.hiddenAutoKeys.length})</button>`
+                                    : ''}
+                            </div>
+                            ${data.customGroups.length > 0 ? `
+                                <div class="st-chatu8-lite-vg-section-title">自定义分组（${data.customGroups.length}）</div>
+                                <div class="st-chatu8-lite-vg-list">${data.customGroups.map(renderGroupRow).join('')}</div>
+                            ` : ''}
+                            <div class="st-chatu8-lite-vg-section-title">自动识别分组（${data.autoGroups.length}）</div>
+                            ${data.autoGroups.length > 0
+                                ? `<div class="st-chatu8-lite-vg-list">${data.autoGroups.map(renderGroupRow).join('')}</div>`
+                                : `<div class="st-chatu8-lite-variant-empty">暂无剩余自动识别分组</div>`}
+                        </div>
+                        <div class="st-chatu8-para-modal-footer">
+                            <span class="st-chatu8-para-selection-status">分组仅保存在本插件配置，不改动角色预设</span>
+                            <div class="st-chatu8-para-footer-btns">
+                                <button type="button" class="st-chatu8-para-btn cancel" data-vg-close="1">完成</button>
+                            </div>
+                        </div>
+                    `;
+
+                    vgModal.querySelectorAll('[data-vg-close]').forEach((b) => b.addEventListener('click', () => closeVg(true)));
+                    vgModal.querySelector('[data-vg-new]')?.addEventListener('click', () => {
+                        editingGroup = {
+                            isNew: true,
+                            originalCustomId: null,
+                            name: '',
+                            members: new Set(),
+                            search: '',
+                        };
+                        renderEditView();
+                    });
+                    vgModal.querySelector('[data-vg-restore-auto]')?.addEventListener('click', async () => {
+                        ps.hiddenAutoVariantKeys = [];
+                        await saveAllSettings();
+                        renderListView();
+                    });
+                    vgModal.querySelectorAll('[data-vg-edit]').forEach((btn) => {
+                        btn.addEventListener('click', () => {
+                            const id = btn.dataset.vgEdit;
+                            const found = data.groups.find((g) => g.id === id);
+                            if (!found) return;
+                            editingGroup = {
+                                isNew: found.source !== 'custom',
+                                originalCustomId: found.source === 'custom' ? found.id : null,
+                                name: found.name,
+                                members: new Set(found.members),
+                                search: '',
+                            };
+                            renderEditView();
+                        });
+                    });
+                    vgModal.querySelectorAll('[data-vg-delete]').forEach((btn) => {
+                        btn.addEventListener('click', async () => {
+                            const id = btn.dataset.vgDelete;
+                            const found = ps.charVariantGroups.find((g) => g.id === id);
+                            if (!found) return;
+                            if (!window.confirm(`确定删除自定义分组「${found.name}」吗？\n删除后其中角色会恢复为默认自动识别。`)) return;
+                            ps.charVariantGroups = ps.charVariantGroups.filter((g) => g.id !== id);
+                            await saveAllSettings();
+                            renderListView();
+                        });
+                    });
+                    vgModal.querySelectorAll('[data-vg-hide]').forEach((btn) => {
+                        btn.addEventListener('click', async () => {
+                            const id = btn.dataset.vgHide;
+                            if (!ps.hiddenAutoVariantKeys.includes(id)) {
+                                ps.hiddenAutoVariantKeys.push(id);
+                                await saveAllSettings();
+                            }
+                            renderListView();
+                        });
+                    });
+                };
+
+                const renderEditView = () => {
+                    const presets = getChatu8Settings()?.characterPresets || {};
+                    const allKeys = Object.keys(presets).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+                    const draft = editingGroup;
+
+                    vgModal.innerHTML = `
+                        <div class="st-chatu8-para-modal-header">
+                            <div class="st-chatu8-para-modal-title">
+                                <span>${draft.originalCustomId ? '✏️ 编辑自定义分组' : '➕ 新建 / 合并形态分组'}</span>
+                                <span class="st-chatu8-para-modal-subtitle">至少勾选 2 个角色，切形态时它们会自动互斥替换</span>
+                            </div>
+                            <div class="st-chatu8-para-modal-header-actions">
+                                <button type="button" class="st-chatu8-para-close-btn" data-vg-close="1" title="关闭">&times;</button>
+                            </div>
+                        </div>
+                        <div class="st-chatu8-para-modal-body st-chatu8-lite-vg-body">
+                            <div class="st-chatu8-lite-field" style="margin-bottom:10px;">
+                                <label>分组名称（例如：唐舞琳/唐舞灵 或 霍雨儿/霍雨瞳）</label>
+                                <input type="text" class="st-chatu8-lite-input" data-vg-name-input="1" value="${escapeHtml(draft.name)}" placeholder="输入易识别的组名..." />
+                            </div>
+                            <div class="st-chatu8-lite-vg-picked-bar">
+                                <span class="st-chatu8-lite-vg-picked-label">已选（<span data-vg-count="1">${draft.members.size}</span>）：</span>
+                                <div class="st-chatu8-lite-vg-picked-chips" data-vg-chips="1"></div>
+                            </div>
+                            <div class="st-chatu8-lite-field" style="margin:8px 0;">
+                                <input type="search" class="st-chatu8-lite-input" data-vg-search="1" value="${escapeHtml(draft.search)}" placeholder="🔍 搜索角色名（如 唐舞灵 / 霍雨瞳）勾选加入同组..." autocomplete="off" />
+                            </div>
+                            <div class="st-chatu8-lite-vg-picker-list" data-vg-picker-list="1"></div>
+                        </div>
+                        <div class="st-chatu8-para-modal-footer">
+                            <button type="button" class="st-chatu8-para-btn cancel" data-vg-back="1">← 返回列表</button>
+                            <div class="st-chatu8-para-footer-btns">
+                                <button type="button" class="st-chatu8-para-btn primary" data-vg-save="1">💾 保存分组</button>
+                            </div>
+                        </div>
+                    `;
+
+                    const nameInput = vgModal.querySelector('[data-vg-name-input]');
+                    const searchInput = vgModal.querySelector('[data-vg-search]');
+                    const chipsEl = vgModal.querySelector('[data-vg-chips]');
+                    const countEl = vgModal.querySelector('[data-vg-count]');
+                    const listEl = vgModal.querySelector('[data-vg-picker-list]');
+
+                    const syncChips = () => {
+                        countEl.textContent = String(draft.members.size);
+                        if (draft.members.size === 0) {
+                            chipsEl.innerHTML = '<span style="opacity:0.55;font-size:12px;">请从下方勾选至少 2 个角色</span>';
+                            return;
+                        }
+                        chipsEl.innerHTML = [...draft.members]
+                            .map((m) => `<span class="st-chatu8-lite-vg-chip">${escapeHtml(m)} <button type="button" data-vg-unpick="${escapeHtml(m)}" title="移除">&times;</button></span>`)
+                            .join('');
+                    };
+
+                    const syncList = () => {
+                        const q = (draft.search || '').trim();
+                        const matched = q
+                            ? allKeys.filter((k) => matchesTagSearchQuery(k, q) || matchesTagSearchQuery(presets[k]?.nameCN || '', q))
+                            : allKeys;
+                        // 已选中的排前面方便查看
+                        matched.sort((a, b) => {
+                            const am = draft.members.has(a) ? 0 : 1;
+                            const bm = draft.members.has(b) ? 0 : 1;
+                            if (am !== bm) return am - bm;
+                            return a.localeCompare(b, 'zh-CN');
+                        });
+                        if (!matched.length) {
+                            listEl.innerHTML = '<div class="st-chatu8-lite-variant-empty">没有匹配的角色</div>';
+                            return;
+                        }
+                        listEl.innerHTML = matched
+                            .map((k) => {
+                                const checked = draft.members.has(k);
+                                return `
+                                    <label class="st-chatu8-lite-vg-pick-row ${checked ? 'is-checked' : ''}">
+                                        <input type="checkbox" data-vg-pick="${escapeHtml(k)}" ${checked ? 'checked' : ''} />
+                                        <span class="st-chatu8-lite-vg-pick-name">${escapeHtml(k)}</span>
+                                    </label>
+                                `;
+                            })
+                            .join('');
+                    };
+
+                    syncChips();
+                    syncList();
+
+                    let isComposing = false;
+                    searchInput?.addEventListener('compositionstart', () => { isComposing = true; });
+                    searchInput?.addEventListener('compositionend', () => {
+                        isComposing = false;
+                        draft.search = searchInput.value;
+                        syncList();
+                    });
+                    searchInput?.addEventListener('input', () => {
+                        if (isComposing) return;
+                        draft.search = searchInput.value;
+                        syncList();
+                    });
+                    nameInput?.addEventListener('input', () => { draft.name = nameInput.value; });
+
+                    chipsEl?.addEventListener('click', (e) => {
+                        const btn = e.target.closest('[data-vg-unpick]');
+                        if (!btn) return;
+                        draft.members.delete(btn.dataset.vgUnpick);
+                        syncChips();
+                        syncList();
+                    });
+                    listEl?.addEventListener('change', (e) => {
+                        const chk = e.target.closest('[data-vg-pick]');
+                        if (!chk) return;
+                        const k = chk.dataset.vgPick;
+                        if (chk.checked) draft.members.add(k);
+                        else draft.members.delete(k);
+                        chk.closest('.st-chatu8-lite-vg-pick-row')?.classList.toggle('is-checked', chk.checked);
+                        syncChips();
+                    });
+
+                    vgModal.querySelector('[data-vg-close]')?.addEventListener('click', () => closeVg(true));
+                    vgModal.querySelector('[data-vg-back]')?.addEventListener('click', () => {
+                        editingGroup = null;
+                        renderListView();
+                    });
+                    vgModal.querySelector('[data-vg-save]')?.addEventListener('click', async () => {
+                        const finalName = (draft.name || '').trim();
+                        const finalMembers = [...draft.members];
+                        if (!finalName) {
+                            toastr.warning('请输入分组名称。', '提示');
+                            nameInput?.focus();
+                            return;
+                        }
+                        if (finalMembers.length < 2) {
+                            toastr.warning('至少需要勾选 2 个角色才能组成互斥形态组。', '提示');
+                            return;
+                        }
+
+                        const ps = ensureParaArrays();
+                        const memberSet = new Set(finalMembers);
+                        // 若某个成员原本在别的自定义组里，先移出避免同一角色同时属两组冲突
+                        ps.charVariantGroups = ps.charVariantGroups
+                            .map((g) => {
+                                if (draft.originalCustomId && g.id === draft.originalCustomId) return g;
+                                return { ...g, members: (g.members || []).filter((m) => !memberSet.has(m)) };
+                            })
+                            .filter((g) => (draft.originalCustomId && g.id === draft.originalCustomId) || g.members.length >= 2);
+
+                        if (draft.originalCustomId) {
+                            const hit = ps.charVariantGroups.find((g) => g.id === draft.originalCustomId);
+                            if (hit) {
+                                hit.name = finalName;
+                                hit.members = finalMembers;
+                            } else {
+                                ps.charVariantGroups.push({ id: draft.originalCustomId, name: finalName, members: finalMembers });
+                            }
+                        } else {
+                            ps.charVariantGroups.push({
+                                id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                                name: finalName,
+                                members: finalMembers,
+                            });
+                        }
+
+                        await saveAllSettings();
+                        toastr.success(`已保存互斥分组「${finalName}」（${finalMembers.length} 个形态）`, '分组已更新');
+                        editingGroup = null;
+                        renderListView();
+                    });
+                };
+
+                vgOverlay.addEventListener('click', (e) => {
+                    if (e.target === vgOverlay) closeVg(true);
+                });
+
+                renderListView();
+                document.body.appendChild(vgOverlay);
+            };
+
+            bodyEl.querySelector('[data-action="manage-variant-groups"]')?.addEventListener('click', () => {
+                hideVariantPreviewPopover();
+                openVariantGroupsManagerModal();
+            });
+
+            // 懒加载多形态胶囊的小圆头像（仅取激活封面，内存缓存避免重复读库）
+            hideVariantPreviewPopover();
+            const thumbEls = [...bodyEl.querySelectorAll('.st-chatu8-lite-variant-thumb[data-variant-thumb-id]')];
+            if (thumbEls.length > 0) {
+                const applyThumbSrc = (imgEl, url) => {
+                    if (!url) return;
+                    imgEl.src = url;
+                    imgEl.classList.add('is-loaded');
+                };
+                const uncachedIds = new Set();
+                for (const imgEl of thumbEls) {
+                    const id = imgEl.dataset.variantThumbId;
+                    if (!id) continue;
+                    if (variantThumbCache.has(id)) {
+                        applyThumbSrc(imgEl, variantThumbCache.get(id));
+                    } else {
+                        uncachedIds.add(id);
+                    }
+                }
+                if (uncachedIds.size > 0) {
+                    exportChatu8ConfigImages(uncachedIds, getChatu8Settings())
+                        .then((loadedMap) => {
+                            for (const [id, dataUrl] of Object.entries(loadedMap || {})) {
+                                if (dataUrl) variantThumbCache.set(id, dataUrl);
+                            }
+                            if (!bodyEl.isConnected) return;
+                            bodyEl.querySelectorAll('.st-chatu8-lite-variant-thumb[data-variant-thumb-id]').forEach((imgEl) => {
+                                const url = variantThumbCache.get(imgEl.dataset.variantThumbId);
+                                if (url) applyThumbSrc(imgEl, url);
+                            });
+                        })
+                        .catch((err) => {
+                            console.warn('[st-chatu8-lite] 加载形态预览头像失败:', err);
+                        });
+                }
+            }
+
+            // 滚动时收起悬浮立绘预览
+            bodyEl.addEventListener('scroll', hideVariantPreviewPopover, { passive: true, once: false });
+
+            bodyEl.querySelectorAll('[data-variant-group-id]').forEach((pillBtn) => {
+                const coverId = pillBtn.dataset.variantCoverId || '';
+                const targetName = pillBtn.dataset.variantTarget || '';
+                const thumbEl = pillBtn.querySelector('.st-chatu8-lite-variant-thumb');
+
+                if (coverId) {
+                    pillBtn.addEventListener('pointerenter', (e) => {
+                        if (e.pointerType !== 'mouse') return;
+                        const url = variantThumbCache.get(coverId);
+                        if (url) {
+                            showVariantPreviewPopover(pillBtn, url, targetName);
+                            if (activeVariantPopoverEl) activeVariantPopoverEl.dataset.liteTheme = liteTheme;
+                        }
+                    });
+                    pillBtn.addEventListener('pointerleave', (e) => {
+                        if (e.pointerType !== 'mouse') return;
+                        hideVariantPreviewPopover();
+                    });
+                }
+
+                thumbEl?.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const url = variantThumbCache.get(coverId);
+                    if (!url) return;
+                    if (activeVariantPopoverEl && activeVariantPopoverEl.dataset.anchorKey === targetName) {
+                        hideVariantPreviewPopover();
+                        return;
+                    }
+                    showVariantPreviewPopover(thumbEl, url, targetName);
+                    if (activeVariantPopoverEl) {
+                        activeVariantPopoverEl.dataset.liteTheme = liteTheme;
+                        activeVariantPopoverEl.dataset.anchorKey = targetName;
+                        const onOutside = (ev) => {
+                            if (!activeVariantPopoverEl) {
+                                document.removeEventListener('pointerdown', onOutside, true);
+                                return;
+                            }
+                            if (!activeVariantPopoverEl.contains(ev.target) && !thumbEl.contains(ev.target)) {
+                                hideVariantPreviewPopover();
+                                document.removeEventListener('pointerdown', onOutside, true);
+                            }
+                        };
+                        setTimeout(() => document.addEventListener('pointerdown', onOutside, true), 0);
+                    }
+                });
+
+                pillBtn.addEventListener('click', async () => {
+                    hideVariantPreviewPopover();
+                    const groupId = pillBtn.dataset.variantGroupId;
+                    const targetKey = pillBtn.dataset.variantTarget;
+                    const latestData = computeEffectiveVariantGroups(getChatu8Settings()?.characterPresets || {}, getParaSettings());
+                    const group = latestData.groups.find((g) => g.id === groupId);
+                    if (!group || !targetKey) return;
+
+                    const enableTextarea = bodyEl.querySelector('textarea[data-char-bind="character_enable_list"]');
+                    const current = parseEnableListItems(enableTextarea ? enableTextarea.value : '');
+                    const activeInGroup = group.members.filter((m) => current.includes(m));
+                    if (activeInGroup.length === 1 && activeInGroup[0] === targetKey) {
+                        return;
+                    }
+
+                    pillBtn.disabled = true;
+                    const { nextItems, replaced } = applyVariantSwitchToList(current, group.members, targetKey);
+                    const nextText = nextItems.join('\n');
+
+                    await withChatu8BackendTab('character', async () => {
+                        writeInput('character_enable_list', nextText);
+                        await delay(30);
+                        document.getElementById('character_enable_update')?.click();
+                        await delay(180);
+                    });
+
+                    const shortLabel = getVariantShortLabel(targetKey, group.name, group.members);
+                    toastr.success(
+                        replaced.length > 0
+                            ? `「${group.name}」已切换为 ${shortLabel}（已替换 ${replaced.length} 个旧形态）`
+                            : `已将「${group.name}」切换为 ${shortLabel}`,
+                        '形态已切换',
+                    );
+                    await renderCharacterTab();
+                });
+            });
+        }
+
         // 角色/服装主预设下拉实时搜索筛选（回车可直接跳到首个匹配项）
         bodyEl.querySelectorAll('[data-preset-filter-for]').forEach((filterEl) => {
             const targetBind = filterEl.dataset.presetFilterFor;
@@ -5819,13 +6699,13 @@ export function openChatu8LiteHub({
     // ------------------------------------------------------------------------
     // Tab 4: 🤖 LLM 识图生词配置（精简版）
     // ------------------------------------------------------------------------
-    async function renderLlmTab() {
+    async function renderLlmTab({ force = true, preloadOnly = false } = {}) {
         if (!isBackendDomMounted()) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
 
-        const snap = await withChatu8BackendTab('llm', () => ({
+        const readLlmSnap = () => withChatu8BackendTab('llm', () => ({
             profile: readSelect('ch-llm_profile_select'),
             url: readInput('ch-llm_api_url', ''),
             apiKey: readInput('ch-llm_api_key', ''),
@@ -5838,11 +6718,19 @@ export function openChatu8LiteHub({
             historyDepth: readInput('ch-llm_history_depth', '2'),
             retryCount: readInput('ch-llm_retry_count', '0'),
         }));
+        lastSnapReaders.llm = readLlmSnap;
+
+        let snap = !force && liteTabSnapCache.has('llm') ? liteTabSnapCache.get('llm') : null;
+        if (!snap) {
+            snap = await readLlmSnap();
+            if (snap) liteTabSnapCache.set('llm', snap);
+        }
 
         if (!snap) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
+        if (preloadOnly) return;
 
         bodyEl.innerHTML = `
             <div class="st-chatu8-lite-card">
@@ -5983,6 +6871,7 @@ export function openChatu8LiteHub({
                     delete el.dataset.userDirty;
                     await delay(60);
                 });
+                liteTabSnapCache.delete('llm');
                 if (el.dataset.rerenderOnChange) {
                     await renderLlmTab();
                 }
@@ -6036,34 +6925,61 @@ export function openChatu8LiteHub({
     // ------------------------------------------------------------------------
     // Tab 5: 🧹 正则过滤、自动触发与插图显示
     // ------------------------------------------------------------------------
-    async function renderRegexTab() {
+    async function renderRegexTab({ force = true, preloadOnly = false } = {}) {
         if (!isBackendDomMounted()) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
 
-        const mainSnap = await withChatu8BackendTab('main', () => ({
-            scriptEnabled: readInput('scriptEnabled', true),
-            autoLLMImageGen: readInput('autoLLMImageGen', false),
-            zidongdianji: readInput('zidongdianji', false),
-            insertOriginalText: readInput('insertOriginalText', false),
-            collapseImage: readInput('collapseImage', false),
-            imageSizeScale: readSelect('imageSizeScale'),
-            imageAlignment: readSelect('imageAlignment'),
-        }));
+        const mem = getChatu8Settings() || {};
+        const memBool = (v, fallback = false) => {
+            if (v === undefined || v === null || v === '') return fallback;
+            return v === true || v === 'true';
+        };
+        const scaleOptionsFallback = [
+            { value: '50', label: '50%' }, { value: '75', label: '75%' },
+            { value: '100', label: '100%' }, { value: '125', label: '125%' },
+            { value: '150', label: '150%' },
+        ];
+        const alignOptionsFallback = [
+            { value: 'left', label: '左对齐' }, { value: 'center', label: '居中' }, { value: 'right', label: '右对齐' },
+        ];
+        const domScale = document.getElementById('imageSizeScale');
+        const domAlign = document.getElementById('imageAlignment');
+        const mainSnap = {
+            scriptEnabled: memBool(mem.scriptEnabled, true),
+            autoLLMImageGen: memBool(mem.autoLLMImageGen, false),
+            zidongdianji: memBool(mem.zidongdianji, false),
+            insertOriginalText: memBool(mem.insertOriginalText, false),
+            collapseImage: memBool(mem.collapseImage, false),
+            imageSizeScale: domScale && domScale.options?.length > 0
+                ? readSelect('imageSizeScale')
+                : { value: String(mem.imageSizeScale || '100'), options: scaleOptionsFallback },
+            imageAlignment: domAlign && domAlign.options?.length > 0
+                ? readSelect('imageAlignment')
+                : { value: String(mem.imageAlignment || 'center'), options: alignOptionsFallback },
+        };
 
-        const regexSnap = await withChatu8BackendTab('regex', () => ({
+        const readRegexSnap = () => withChatu8BackendTab('regex', () => ({
             profile: readSelect('ch-regex-profile-select'),
             beforeAfter: readInput('ch-regex-before-after-editor', ''),
             textRegex: readInput('ch-regex-text-editor', ''),
             clickTrigger: readInput('ch-click-trigger-enabled', true),
             demandPopup: readInput('ch-image-gen-demand-enabled', false),
         }));
+        lastSnapReaders.regex = readRegexSnap;
+
+        let regexSnap = !force && liteTabSnapCache.has('regex') ? liteTabSnapCache.get('regex') : null;
+        if (!regexSnap) {
+            regexSnap = await readRegexSnap();
+            if (regexSnap) liteTabSnapCache.set('regex', regexSnap);
+        }
 
         if (!mainSnap || !regexSnap) {
-            bodyEl.innerHTML = renderMissingBackendHtml();
+            if (!preloadOnly) bodyEl.innerHTML = renderMissingBackendHtml();
             return;
         }
+        if (preloadOnly) return;
 
         const chatu8 = getChatu8Settings() || {};
         const activeRegexName = regexSnap.profile.value || chatu8.current_regex_profile || '默认';
@@ -6245,6 +7161,7 @@ export function openChatu8LiteHub({
                     delete el.dataset.userDirty;
                     await delay(60);
                 });
+                liteTabSnapCache.delete('regex');
                 if (el.dataset.rerenderOnChange) {
                     await renderRegexTab();
                 }
@@ -7443,28 +8360,35 @@ export function openChatu8LiteHub({
         });
     }
 
-    async function renderActiveTab() {
+    async function renderActiveTab(force = false) {
+        cancelBackgroundRevalidate();
         stopCharLiveSync();
         if (currentTab !== 'cache') {
             revokeCacheThumbUrls();
         }
-        bodyEl.innerHTML = '<div class="st-chatu8-lite-loading"><i class="fa-solid fa-spinner fa-spin"></i> 正在同步智绘姬参数...</div>';
+        const hadCacheHit = !force && liteTabSnapCache.has(currentTab);
+        const isInstantTab = currentTab === 'quickstart' || hadCacheHit;
+        if (!isInstantTab) {
+            bodyEl.innerHTML = '<div class="st-chatu8-lite-loading"><i class="fa-solid fa-spinner fa-spin"></i> 正在同步智绘姬参数...</div>';
+        }
         try {
             if (currentTab === 'quickstart') {
                 await renderQuickstartTab();
-
             } else if (currentTab === 'nai') {
-                await renderNaiTab();
+                await renderNaiTab({ force });
             } else if (currentTab === 'character') {
-                await renderCharacterTab();
+                await renderCharacterTab({ force });
             } else if (currentTab === 'llm') {
-                await renderLlmTab();
+                await renderLlmTab({ force });
             } else if (currentTab === 'regex') {
-                await renderRegexTab();
+                await renderRegexTab({ force });
             } else if (currentTab === 'cache') {
                 await renderImageCacheTab();
             }
             await refreshFooterStatus();
+            if (hadCacheHit && currentTab !== 'quickstart' && currentTab !== 'cache') {
+                scheduleBackgroundRevalidate(currentTab);
+            }
         } catch (err) {
             console.error('[st-chatu8-lite] 渲染极简前端页签异常:', err);
             bodyEl.innerHTML = `<div class="st-chatu8-lite-card">读取智绘姬面板时遇到异常：${escapeHtml(err?.message || String(err))}</div>`;
@@ -7474,10 +8398,39 @@ export function openChatu8LiteHub({
     modal.querySelectorAll('.st-chatu8-lite-tab').forEach((b) => {
         b.classList.toggle('active', b.dataset.tab === currentTab);
     });
+    let prewarmSeq = 0;
+    let prewarmTimer = null;
+
+    const prewarmOtherTabs = () => {
+        if (!isBackendDomMounted() || !bodyEl.isConnected) return;
+        const myPrewarmSeq = ++prewarmSeq;
+        if (prewarmTimer) clearTimeout(prewarmTimer);
+        prewarmTimer = setTimeout(async () => {
+            prewarmTimer = null;
+            // 快页签优先（llm / regex / character 只要几十 ms），最后再预热可能等待下拉水合的 nai
+            const order = ['llm', 'regex', 'character', 'nai'].filter((t) => t !== currentTab && !liteTabSnapCache.has(t));
+            for (const tabName of order) {
+                if (myPrewarmSeq !== prewarmSeq || !bodyEl.isConnected) return;
+                if (isUserBusyEditing() || currentTab === tabName || liteTabSnapCache.has(tabName)) continue;
+                try {
+                    if (tabName === 'nai') await renderNaiTab({ force: false, preloadOnly: true });
+                    else if (tabName === 'character') await renderCharacterTab({ force: false, preloadOnly: true });
+                    else if (tabName === 'llm') await renderLlmTab({ force: false, preloadOnly: true });
+                    else if (tabName === 'regex') await renderRegexTab({ force: false, preloadOnly: true });
+                    console.debug(`[st-chatu8-lite] 后台预同步完成: ${tabName}`);
+                } catch {
+                    // 静默预热失败不打扰用户
+                }
+                await delay(15);
+            }
+        }, 60);
+    };
+
     renderActiveTab().then(() => {
         if (triggerFileImport) {
             fileInputEl.value = '';
             fileInputEl.click();
         }
+        prewarmOtherTabs();
     });
 }

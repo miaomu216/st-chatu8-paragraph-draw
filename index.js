@@ -31,15 +31,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.17';
+} from './core.js?v=1.4.18';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.17';
+} from './lite-hub.js?v=1.4.18';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.17';
+const PLUGIN_VERSION = '1.4.18';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -71,6 +71,8 @@ const DEFAULT_SETTINGS = {
     singleImageOnly: true,
     lockAnchor: true,
     promptTemplate: DEFAULT_PROMPT_TEMPLATE,
+    charVariantGroups: [],
+    hiddenAutoVariantKeys: [],
 };
 
 let activeJob = null;

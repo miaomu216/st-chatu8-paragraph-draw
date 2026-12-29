@@ -1025,9 +1025,36 @@ body.st-chatu8-lite-open .st-chatu8-modal:not(#ch-settings-modal) {
 .st-chatu8-lite-subtabs {
     flex-shrink: 0;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 10px;
+    width: 100%;
+    padding: 5px;
+    border-radius: 12px;
+    background: rgba(124, 58, 237, 0.06);
+    border: 1px solid rgba(124, 58, 237, 0.14);
+    box-sizing: border-box;
+}
+
+.st-chatu8-lite-subtabs > .st-chatu8-para-mini-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+    padding: 9px 12px;
+    font-size: 13.5px;
+    font-weight: 600;
+    border-radius: 9px;
+    white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+    .st-chatu8-lite-subtabs {
+        gap: 6px;
+        padding: 4px;
+    }
+    .st-chatu8-lite-subtabs > .st-chatu8-para-mini-btn {
+        padding: 8px 6px;
+        font-size: 12.5px;
+    }
 }
 
 .st-chatu8-lite-loading {
@@ -3088,6 +3115,923 @@ body.st-chatu8-lite-open .st-chatu8-lite-fab {
 
 .st-chatu8-lite-fold-body {
     margin-top: 8px;
+}
+
+/* 启用名单管理：突出当前启用方案切换栏 */
+.st-chatu8-lite-enable-hero-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0 12px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    border: 1.5px solid rgba(124, 58, 237, 0.45);
+    background: linear-gradient(135deg, rgba(124, 58, 237, 0.12), rgba(99, 102, 241, 0.08));
+    box-shadow: 0 2px 10px rgba(124, 58, 237, 0.08);
+}
+
+.st-chatu8-lite-enable-hero-label {
+    flex-shrink: 0;
+    padding: 4px 9px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #fff;
+    background: linear-gradient(135deg, #7c3aed, #6366f1);
+    white-space: nowrap;
+}
+
+.st-chatu8-lite-select.st-chatu8-lite-enable-hero-select {
+    flex: 1;
+    min-width: 0;
+    height: 38px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--SmartThemeBodyColor, #1e1b4b);
+    border: 1.5px solid rgba(124, 58, 237, 0.35);
+    background: var(--SmartThemeBlurTintColor, rgba(255, 255, 255, 0.85));
+    border-radius: 9px;
+    padding: 0 12px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.st-chatu8-lite-select.st-chatu8-lite-enable-hero-select:focus {
+    border-color: #7c3aed;
+    box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.18);
+}
+
+.st-chatu8-lite-enable-hero-count {
+    flex-shrink: 0;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #6d28d9;
+    background: rgba(124, 58, 237, 0.14);
+    border: 1px solid rgba(124, 58, 237, 0.25);
+    white-space: nowrap;
+}
+
+/* 启用名单管理：低频全局卡片默认折叠 */
+details.st-chatu8-lite-global-fold {
+    padding: 10px 14px;
+}
+
+details.st-chatu8-lite-global-fold > .st-chatu8-lite-global-fold-summary {
+    padding: 2px 0;
+    opacity: 0.92;
+}
+
+details.st-chatu8-lite-global-fold > .st-chatu8-lite-global-fold-summary .st-chatu8-lite-card-title {
+    font-size: 13.5px;
+    margin: 0;
+}
+
+details.st-chatu8-lite-global-fold[open] > .st-chatu8-lite-global-fold-summary::after {
+    transform: rotate(180deg);
+}
+
+.st-chatu8-lite-global-fold-body {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.22));
+}
+
+/* 多形态 / 互斥平行角色一键切换区 */
+.st-chatu8-lite-variant-box {
+    margin: 0 0 12px;
+    padding: 9px 11px;
+    border-radius: 11px;
+    border: 1px solid rgba(124, 58, 237, 0.24);
+    background: rgba(124, 58, 237, 0.05);
+}
+
+.st-chatu8-lite-variant-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+
+.st-chatu8-lite-variant-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.st-chatu8-lite-variant-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--SmartThemeBodyColor, #1e1b4b);
+}
+
+.st-chatu8-lite-variant-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #6d28d9;
+    background: rgba(124, 58, 237, 0.14);
+}
+
+.st-chatu8-lite-variant-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.st-chatu8-lite-variant-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 5px 7px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.45);
+    border: 1px solid rgba(124, 58, 237, 0.12);
+}
+
+.st-chatu8-lite-variant-row.has-conflict {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.08);
+}
+
+.st-chatu8-lite-variant-name {
+    flex: 0 0 auto;
+    min-width: 72px;
+    max-width: 128px;
+    padding-top: 3px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--SmartThemeBodyColor, #1e1b4b);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.st-chatu8-lite-variant-custom-dot {
+    color: #7c3aed;
+    margin-right: 3px;
+    font-size: 10px;
+}
+
+.st-chatu8-lite-variant-warn {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #d97706;
+}
+
+.st-chatu8-lite-variant-pills {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+}
+
+.st-chatu8-lite-variant-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    border: 1px solid rgba(124, 58, 237, 0.24);
+    background: var(--SmartThemeBlurTintColor, rgba(255, 255, 255, 0.85));
+    color: var(--SmartThemeBodyColor, #312e81);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.st-chatu8-lite-variant-pill.has-thumb {
+    padding-left: 4px;
+}
+
+.st-chatu8-lite-variant-thumb {
+    display: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    object-fit: cover;
+    object-position: top center;
+    border: 1px solid rgba(124, 58, 237, 0.35);
+    flex-shrink: 0;
+    background: rgba(124, 58, 237, 0.08);
+    transition: transform 0.12s ease;
+}
+
+.st-chatu8-lite-variant-thumb.is-loaded {
+    display: inline-block;
+}
+
+.st-chatu8-lite-variant-thumb:hover {
+    transform: scale(1.12);
+}
+
+.st-chatu8-lite-variant-pill.is-active .st-chatu8-lite-variant-thumb {
+    border-color: rgba(255, 255, 255, 0.85);
+}
+
+.st-chatu8-lite-variant-pill-label {
+    white-space: nowrap;
+}
+
+/* 悬停 / 点击小头像弹出的形态立绘预览浮窗 */
+.st-chatu8-lite-variant-popover {
+    position: fixed;
+    z-index: 2147483300;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    max-width: 224px;
+    border-radius: 12px;
+    background: var(--SmartThemeBlurTintColor, rgba(28, 30, 42, 0.96));
+    border: 1px solid rgba(124, 58, 237, 0.42);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    pointer-events: none;
+    animation: stChatu8ParaPopIn 0.12s ease-out;
+}
+
+.st-chatu8-lite-variant-popover-img {
+    display: block;
+    max-width: 206px;
+    max-height: 280px;
+    width: auto;
+    height: auto;
+    border-radius: 9px;
+    object-fit: cover;
+    object-position: top center;
+}
+
+.st-chatu8-lite-variant-popover-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: center;
+    color: var(--SmartThemeBodyColor, #f3f4f6);
+    word-break: break-word;
+}
+
+.st-chatu8-lite-variant-pill:hover {
+    border-color: rgba(124, 58, 237, 0.6);
+    background: rgba(124, 58, 237, 0.12);
+}
+
+.st-chatu8-lite-variant-pill.is-active {
+    background: linear-gradient(135deg, #7c3aed, #6366f1);
+    border-color: #6d28d9;
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(124, 58, 237, 0.28);
+}
+
+.st-chatu8-lite-variant-empty {
+    font-size: 12px;
+    opacity: 0.72;
+    padding: 4px 2px;
+}
+
+/* 自定义/合并形态分组弹窗 */
+.st-chatu8-lite-vg-overlay {
+    z-index: 2147483200;
+}
+
+.st-chatu8-lite-vg-modal {
+    max-width: 660px;
+}
+
+.st-chatu8-lite-vg-body {
+    max-height: 62vh;
+    overflow-y: auto;
+}
+
+.st-chatu8-lite-vg-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.st-chatu8-lite-vg-section-title {
+    font-size: 12px;
+    font-weight: 700;
+    opacity: 0.78;
+    margin: 8px 0 6px;
+}
+
+.st-chatu8-lite-vg-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.st-chatu8-lite-vg-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.2));
+    background: rgba(128, 128, 128, 0.06);
+}
+
+.st-chatu8-lite-vg-item-info {
+    min-width: 0;
+    flex: 1;
+}
+
+.st-chatu8-lite-vg-item-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.st-chatu8-lite-vg-item-name {
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.st-chatu8-lite-vg-tag {
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    opacity: 0.8;
+    background: rgba(128, 128, 128, 0.16);
+}
+
+.st-chatu8-lite-vg-tag.is-custom {
+    opacity: 1;
+    color: #fff;
+    background: #7c3aed;
+}
+
+.st-chatu8-lite-vg-item-members {
+    margin-top: 3px;
+    font-size: 11.5px;
+    opacity: 0.75;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.st-chatu8-lite-vg-item-actions {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.st-chatu8-lite-vg-picked-bar {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 7px 9px;
+    border-radius: 9px;
+    background: rgba(124, 58, 237, 0.07);
+    border: 1px dashed rgba(124, 58, 237, 0.35);
+}
+
+.st-chatu8-lite-vg-picked-label {
+    font-size: 12px;
+    font-weight: 700;
+    padding-top: 2px;
+}
+
+.st-chatu8-lite-vg-picked-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    flex: 1;
+}
+
+.st-chatu8-lite-vg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #fff;
+    background: #7c3aed;
+}
+
+.st-chatu8-lite-vg-chip button {
+    border: none;
+    background: transparent;
+    color: #fff;
+    font-size: 13px;
+    line-height: 1;
+    padding: 0;
+    cursor: pointer;
+    opacity: 0.85;
+}
+
+.st-chatu8-lite-vg-chip button:hover {
+    opacity: 1;
+}
+
+.st-chatu8-lite-vg-picker-list {
+    max-height: 280px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 9px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.2));
+}
+
+.st-chatu8-lite-vg-pick-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    user-select: none;
+}
+
+.st-chatu8-lite-vg-pick-row:hover {
+    background: rgba(124, 58, 237, 0.08);
+}
+
+.st-chatu8-lite-vg-pick-row.is-checked {
+    background: rgba(124, 58, 237, 0.14);
+    font-weight: 600;
+}
+
+.st-chatu8-lite-vg-pick-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ============================================================================
+ * 智绘姬·NAI 极简前端 — 信纸主题 (data-lite-theme="paper")
+ * 温润米白棉纸 + 淡横线信笺纹理 + 棕褐钢笔墨 + 封蜡朱砂红点缀
+ * ============================================================================ */
+
+.st-chatu8-lite-theme-btn {
+    white-space: nowrap;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"],
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] {
+    --lp-paper: #f8f2e4;
+    --lp-paper-deep: #efe6d4;
+    --lp-sheet: #fffdf8;
+    --lp-field: #fffdf9;
+    --lp-line: #dfd1b8;
+    --lp-line-strong: #cdb897;
+    --lp-ink: #3a2e25;
+    --lp-ink-sub: #6b5847;
+    --lp-ink-muted: #8c7863;
+    --lp-seal: #a84e3b;
+    --lp-seal-deep: #8f3d2c;
+    --lp-seal-soft: rgba(168, 78, 59, 0.11);
+    --lp-seal-border: rgba(168, 78, 59, 0.34);
+    --lp-brass: #9e7844;
+    --lp-brass-soft: rgba(158, 120, 68, 0.12);
+
+    color: var(--lp-ink);
+    background-color: var(--lp-paper);
+    background-image:
+        repeating-linear-gradient(
+            to bottom,
+            transparent 0px,
+            transparent 31px,
+            rgba(166, 138, 100, 0.09) 31px,
+            rgba(166, 138, 100, 0.09) 32px
+        ),
+        radial-gradient(ellipse at top right, rgba(255, 252, 243, 0.9), transparent 60%);
+    border: 1px solid #d5c4a7;
+    box-shadow:
+        0 20px 56px rgba(66, 46, 24, 0.28),
+        inset 0 0 0 1px rgba(255, 253, 247, 0.85);
+}
+
+/* 顶部信头与底部落款栏 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-modal-header,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-modal-header {
+    background: linear-gradient(180deg, #f3ebda, #ede2cc);
+    border-bottom: 1px solid var(--lp-line);
+    color: var(--lp-ink);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-title-main,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-modal-title > span:first-child {
+    font-family: "Noto Serif SC", "Songti SC", "STSong", "PMingLiU", Georgia, serif;
+    font-weight: 700;
+    color: #2f231a;
+    letter-spacing: 0.02em;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-modal-subtitle,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-modal-subtitle {
+    color: var(--lp-ink-sub);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-ver-pill {
+    background: var(--lp-brass-soft);
+    border: 1px solid rgba(158, 120, 68, 0.32);
+    color: #7d5d32;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-modal-footer,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-modal-footer {
+    background: linear-gradient(180deg, #efe5d3, #eadec8);
+    border-top: 1px solid var(--lp-line);
+    color: var(--lp-ink-sub);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-footer-status {
+    color: var(--lp-ink-sub);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-close-btn,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-close-btn {
+    color: var(--lp-ink-sub);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-close-btn:hover,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-close-btn:hover {
+    color: var(--lp-seal);
+    background: var(--lp-seal-soft);
+}
+
+/* 顶部密度切换 & 主题切换按钮 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-mode-switch {
+    background: #e9dec8;
+    border-color: var(--lp-line-strong);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-mode-btn {
+    color: var(--lp-ink-sub);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-mode-btn.active {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    color: #fffaf2;
+    box-shadow: 0 2px 6px rgba(150, 63, 46, 0.28);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-theme-btn {
+    background: #f9f2e4;
+    border-color: var(--lp-line-strong);
+    color: var(--lp-ink);
+}
+
+/* 主页签栏（温润亚麻底 + 朱砂封蜡选中态） */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tabs {
+    background: var(--lp-paper-deep);
+    border-bottom: 1px solid var(--lp-line);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tab {
+    background: #fbf6eb;
+    border: 1px solid var(--lp-line);
+    color: #5b4838;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tab:hover {
+    background: #fffdf7;
+    border-color: var(--lp-line-strong);
+    color: var(--lp-ink);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tab.active {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    border-color: var(--lp-seal-deep);
+    color: #fffaf2;
+    box-shadow: 0 3px 10px rgba(150, 63, 46, 0.26);
+}
+
+/* 内容主体滚动区与信纸滚动条 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-body,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-body {
+    background: transparent;
+    color: var(--lp-ink);
+    scrollbar-color: #cfc0a4 transparent;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-body::-webkit-scrollbar-thumb,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-body::-webkit-scrollbar-thumb {
+    background: #cfc0a4;
+    border-radius: 999px;
+}
+
+/* 三栏子页签条 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-subtabs {
+    background: #eee3cf;
+    border-color: var(--lp-line);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-subtabs > .st-chatu8-para-mini-btn {
+    background: #fdf9f0;
+    border-color: var(--lp-line);
+    color: #544334;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-subtabs > .st-chatu8-para-mini-btn.chip-active {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    border-color: var(--lp-seal-deep);
+    color: #fffaf2;
+    box-shadow: 0 2px 8px rgba(150, 63, 46, 0.24);
+}
+
+/* 信笺卡片 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-card {
+    background: var(--lp-sheet);
+    border: 1px solid #e2d4bc;
+    box-shadow: 0 2px 12px rgba(84, 60, 34, 0.06);
+    color: var(--lp-ink);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-card.highlight-card {
+    background: linear-gradient(180deg, #fffdf6, #f9f1e1);
+    border-color: #c9a97c;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-card-title {
+    font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+    color: #31251b;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-card-desc,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-field > label,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-field > label {
+    color: var(--lp-ink-sub);
+}
+
+/* 按钮体系（朱砂封蜡主色 + 米白素笺次色） */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-btn.primary,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-btn.primary {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    border-color: var(--lp-seal-deep);
+    color: #fffaf2;
+    box-shadow: 0 2px 8px rgba(150, 63, 46, 0.25);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-btn.primary:hover,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-btn.primary:hover {
+    filter: brightness(1.06);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-btn.cancel,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-btn.cancel,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn {
+    background: #fbf6eb;
+    border-color: var(--lp-line-strong);
+    color: #4b3b2d;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-btn.cancel:hover,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-btn.cancel:hover,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn:hover,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn:hover {
+    background: #f4ead6;
+    border-color: #bfa57f;
+    color: #2f231a;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn.chip-active {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    border-color: var(--lp-seal-deep);
+    color: #fffaf2;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn.danger-mini,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-para-mini-btn.danger-mini {
+    color: #a6342c;
+    border-color: rgba(166, 52, 44, 0.34);
+    background: rgba(166, 52, 44, 0.08);
+}
+
+/* 输入框 / 下拉框 / 文本域 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-input,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-select,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-demand-input,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-input {
+    background: var(--lp-field);
+    border-color: var(--lp-line-strong);
+    color: var(--lp-ink);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-input::placeholder,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-demand-input::placeholder,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-input::placeholder {
+    color: #9e8a74;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-input:focus,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-select:focus,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-demand-input:focus,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-input:focus {
+    border-color: var(--lp-seal);
+    box-shadow: 0 0 0 3px rgba(168, 78, 59, 0.16);
+}
+
+/* 启用方案高亮条（信头徽章风格） */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-enable-hero-bar {
+    border-color: #c9a97c;
+    background: linear-gradient(135deg, #f6ecda, #f2e5ce);
+    box-shadow: 0 2px 8px rgba(120, 90, 52, 0.08);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-enable-hero-label {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    color: #fffaf2;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-select.st-chatu8-lite-enable-hero-select {
+    background: #fffdf8;
+    border-color: #c9a97c;
+    color: #2f231a;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-select.st-chatu8-lite-enable-hero-select:focus {
+    border-color: var(--lp-seal);
+    box-shadow: 0 0 0 3px rgba(168, 78, 59, 0.16);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-enable-hero-count {
+    color: #7d5d32;
+    background: var(--lp-brass-soft);
+    border-color: rgba(158, 120, 68, 0.32);
+}
+
+/* 多形态快速切换栏 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-box {
+    border-color: var(--lp-line);
+    background: #f6eee0;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-title,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-name {
+    color: #3a2e25;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-badge {
+    color: #7d5d32;
+    background: var(--lp-brass-soft);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-row {
+    background: #fffdf9;
+    border-color: #e6d9c3;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-custom-dot {
+    color: var(--lp-seal);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-pill {
+    background: #fcf8ef;
+    border-color: var(--lp-line-strong);
+    color: #4b3b2d;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-pill:hover {
+    border-color: var(--lp-seal);
+    background: var(--lp-seal-soft);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-pill.is-active {
+    background: linear-gradient(135deg, #b85b46, #963f2e);
+    border-color: var(--lp-seal-deep);
+    color: #fffaf2;
+    box-shadow: 0 2px 6px rgba(150, 63, 46, 0.24);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-variant-thumb {
+    border-color: rgba(158, 120, 68, 0.45);
+    background: #f0e6d2;
+}
+
+/* 角色/服装启用列表格子 & 多选触发条 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tag-mp-trigger,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tag-grid-wrap {
+    background: #faf4e7;
+    border-color: var(--lp-line);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tag-grid-item {
+    background: #fffdf9;
+    border-color: #e3d5be;
+    color: #3a2e25;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tag-grid-idx {
+    background: #b5654e;
+    color: #fffaf2;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tag-grid-icon {
+    color: #8c6a43;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-tag-mp-count {
+    background: var(--lp-brass-soft);
+    color: #7d5d32;
+}
+
+/* 开关与复选框 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-option {
+    color: var(--lp-ink);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-option input[type="checkbox"]:checked,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-switch input:checked + .st-chatu8-lite-switch-slider {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    border-color: var(--lp-seal-deep) !important;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-master-card.is-on {
+    border-color: rgba(168, 78, 59, 0.4);
+    background: linear-gradient(135deg, #fffdf7, #f8eee0);
+}
+
+/* 折叠区 & 浮层菜单 */
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-fold-summary {
+    color: #4b3b2d;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-fold-summary:hover {
+    color: var(--lp-seal);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-more-panel {
+    background: #fffdf8;
+    border-color: var(--lp-line-strong);
+    box-shadow: 0 10px 28px rgba(68, 48, 24, 0.22);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-status-tag,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-status-tag {
+    color: #6b5847;
+    background: #f0e6d2;
+    border-color: var(--lp-line);
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-status-tag.up-to-date {
+    color: #3f6a47;
+    background: rgba(74, 128, 84, 0.12);
+    border-color: rgba(74, 128, 84, 0.3);
+}
+
+/* 自定义分组弹窗信纸配色 */
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-item {
+    background: #fffdf9;
+    border-color: #e3d5be;
+}
+
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-tag.is-custom,
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-chip {
+    background: var(--lp-seal);
+    color: #fffaf2;
+}
+
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-picked-bar {
+    background: #f6eee0;
+    border-color: #c9a97c;
+}
+
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-picker-list {
+    background: #fffdf9;
+    border-color: var(--lp-line);
+}
+
+.st-chatu8-lite-vg-modal[data-lite-theme="paper"] .st-chatu8-lite-vg-pick-row.is-checked {
+    background: rgba(168, 78, 59, 0.12);
+}
+
+/* 立绘悬浮预览卡片信纸配色 */
+.st-chatu8-lite-variant-popover[data-lite-theme="paper"] {
+    background: #fffdf8;
+    border: 1px solid #c9a97c;
+    box-shadow: 0 14px 34px rgba(68, 48, 24, 0.28);
+}
+
+.st-chatu8-lite-variant-popover[data-lite-theme="paper"] .st-chatu8-lite-variant-popover-name {
+    color: #3a2e25;
 }
 
 /* 浮层菜单跟随酒馆主题变量（自动适配深浅色） */
