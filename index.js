@@ -28,15 +28,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.14';
+} from './core.js?v=1.4.15';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.14';
+} from './lite-hub.js?v=1.4.15';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.14';
+const PLUGIN_VERSION = '1.4.15';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -74,6 +74,10 @@ const activeChatu8LlmIds = new Set();
 const activeChatu8LlmTimers = new Map();
 let llmStopPillEl = null;
 let isManualAbortingChatu8Llm = false;
+let llmStopWatchdogTimer = null;
+let llmTrackingStartAt = 0;
+let llmSeenFabLoading = false;
+let llmFabIdleSince = 0;
 let activeInlineSession = null;
 let selectionBarEl = null;
 let lastSelectionState = null;
@@ -391,17 +395,72 @@ function syncChatu8LlmStopUI() {
     }
 }
 
+function stopChatu8LlmWatchdog() {
+    if (llmStopWatchdogTimer) {
+        clearInterval(llmStopWatchdogTimer);
+        llmStopWatchdogTimer = null;
+    }
+    llmTrackingStartAt = 0;
+    llmSeenFabLoading = false;
+    llmFabIdleSince = 0;
+}
+
+function checkChatu8LlmWatchdog() {
+    if (activeChatu8LlmIds.size === 0) {
+        stopChatu8LlmWatchdog();
+        return;
+    }
+    const fab = document.getElementById('st-chatu8-fab');
+    if (!fab) return;
+
+    const isFabLoading =
+        fab.dataset?.isLoading === 'true' ||
+        fab.classList?.contains('st-chatu8-fab-loading');
+
+    const now = Date.now();
+    if (isFabLoading) {
+        llmSeenFabLoading = true;
+        llmFabIdleSince = 0;
+        return;
+    }
+
+    if (!llmFabIdleSince) {
+        llmFabIdleSince = now;
+    }
+    // 智绘姬原版悬浮球已结束加载（或发起 5 秒后仍未进入加载），自动释放红色 ■ 与「停止生词」按钮
+    const idleMs = now - llmFabIdleSince;
+    const elapsedMs = now - (llmTrackingStartAt || now);
+    if ((llmSeenFabLoading && idleMs >= 900) || (!llmSeenFabLoading && elapsedMs >= 5000 && idleMs >= 1500)) {
+        clearAllChatu8LlmTracking();
+    }
+}
+
+function ensureChatu8LlmWatchdog() {
+    if (llmStopWatchdogTimer) return;
+    llmTrackingStartAt = Date.now();
+    llmSeenFabLoading = false;
+    llmFabIdleSince = 0;
+    llmStopWatchdogTimer = setInterval(checkChatu8LlmWatchdog, 800);
+}
+
 function trackChatu8LlmStart(reqId) {
-    const key = reqId || `__anon_${Date.now()}`;
-    activeChatu8LlmIds.add(key);
-    if (activeChatu8LlmTimers.has(key)) {
-        clearTimeout(activeChatu8LlmTimers.get(key));
+    if (!reqId) return;
+    const wasEmpty = activeChatu8LlmIds.size === 0;
+    activeChatu8LlmIds.add(reqId);
+    if (activeChatu8LlmTimers.has(reqId)) {
+        clearTimeout(activeChatu8LlmTimers.get(reqId));
     }
     // 10 分钟兜底自动释放，防止按钮永久卡在停止状态
     const timer = setTimeout(() => {
-        trackChatu8LlmEnd(key);
+        trackChatu8LlmEnd(reqId);
     }, 620000);
-    activeChatu8LlmTimers.set(key, timer);
+    activeChatu8LlmTimers.set(reqId, timer);
+    if (wasEmpty) {
+        ensureChatu8LlmWatchdog();
+    } else {
+        llmTrackingStartAt = Date.now();
+        llmFabIdleSince = 0;
+    }
     syncChatu8LlmStopUI();
 }
 
@@ -412,6 +471,9 @@ function trackChatu8LlmEnd(reqId) {
         activeChatu8LlmTimers.delete(reqId);
     }
     activeChatu8LlmIds.delete(reqId);
+    if (activeChatu8LlmIds.size === 0) {
+        stopChatu8LlmWatchdog();
+    }
     syncChatu8LlmStopUI();
 }
 
@@ -421,6 +483,7 @@ function clearAllChatu8LlmTracking() {
     }
     activeChatu8LlmTimers.clear();
     activeChatu8LlmIds.clear();
+    stopChatu8LlmWatchdog();
     syncChatu8LlmStopUI();
 }
 
@@ -450,7 +513,9 @@ function abortChatu8LlmGeneration() {
 
 function initChatu8LlmAbortMonitor() {
     eventSource.on(CHATU8_EVENTS.LLM_IMAGE_GEN_REQUEST, (data) => {
-        trackChatu8LlmStart(data?.id);
+        // 与智绘姬 executeTypedLLMRequest 一致：缺少 id 或 prompt 的请求会被原版直接 return，绝不启动追踪避免永久卡死
+        if (!data?.id || !data?.prompt) return;
+        trackChatu8LlmStart(data.id);
     });
     eventSource.on(CHATU8_EVENTS.LLM_IMAGE_GEN_RESPONSE, (data) => {
         if (data?.id) {
@@ -466,6 +531,11 @@ function initChatu8LlmAbortMonitor() {
     eventSource.on(CHATU8_EVENTS.CANCEL_LLM_TASK, () => {
         if (isManualAbortingChatu8Llm) return;
         clearAllChatu8LlmTracking();
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && activeChatu8LlmIds.size > 0) {
+            checkChatu8LlmWatchdog();
+        }
     });
 }
 
