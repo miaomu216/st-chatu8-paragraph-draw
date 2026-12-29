@@ -22,21 +22,24 @@ import {
     computeTextSimilarity,
     countImageTagsInMessage,
     extractExistingPureTags,
+    extractImageTagsInfo,
     hasImageBlockInResponse,
+    normalizeTagForMatch,
     parseMessageParagraphs,
+    removeSingleImageTagFromMessage,
     resolveAnchorLine,
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.16';
+} from './core.js?v=1.4.17';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.16';
+} from './lite-hub.js?v=1.4.17';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.16';
+const PLUGIN_VERSION = '1.4.17';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -60,6 +63,7 @@ const DEFAULT_SETTINGS = {
     hideComplexChatu8Tabs: true,
     selectionBarEnabled: true,
     messageButtonEnabled: true,
+    inlineTagDeleteEnabled: true,
     injectChatu8Bubble: true,
     applyChatu8Regex: true,
     keepExistingImages: true,
@@ -175,6 +179,7 @@ function launchLiteHub(initialTab = null, triggerFileImport = false) {
         syncParaSettingsUI: syncSettingsUI,
         applyNavFilterClass,
         syncFloatingBall,
+        onInlineTagDeleteToggle: () => injectInlineTagDeleteButtons(),
         onTabChange: (tab) => {
             if (tab) lastActiveLiteTab = tab;
         },
@@ -2588,7 +2593,7 @@ function openParagraphModal({
 
     const existingTagCount = countImageTagsInMessage(getMessageTextSafe(mesId));
     const deleteAllTagsBtnHtml = existingTagCount > 0
-        ? `<button type="button" class="st-chatu8-para-mini-btn danger" data-role="delete-all-tags" title="一键移除本楼层全部 <image> 生图标签（保留正文文字）">🗑️ 删本楼Tag (${existingTagCount})</button>`
+        ? `<button type="button" class="st-chatu8-para-mini-btn danger" data-role="delete-all-tags" title="管理或删除本楼层 <image> 生图标签（支持单删与全删，保留正文文字）">🗑️ ${existingTagCount > 1 ? `管/删Tag (${existingTagCount})` : `删本楼Tag (${existingTagCount})`}</button>`
         : '';
 
     modal.innerHTML = `
@@ -3106,13 +3111,18 @@ function openParagraphModal({
 
     const deleteAllTagsBtn = modal.querySelector('[data-role="delete-all-tags"]');
     deleteAllTagsBtn?.addEventListener('click', async () => {
-        const removed = await deleteImageTagsForMessage(mesId);
-        if (removed > 0) {
-            deleteAllTagsBtn.remove();
-            modal.querySelectorAll('.st-chatu8-para-badge').forEach((el) => el.remove());
-            const freshMesText = document.querySelector(`#chat .mes[mesid="${mesId}"] .mes_text`);
-            if (freshMesText) mesTextEl = freshMesText;
-        }
+        await openManageImageTagsModal(mesId, {
+            onChanged: (remainingCount) => {
+                if (remainingCount <= 0) {
+                    deleteAllTagsBtn.remove();
+                    modal.querySelectorAll('.st-chatu8-para-badge').forEach((el) => el.remove());
+                } else {
+                    deleteAllTagsBtn.textContent = remainingCount > 1 ? `🗑️ 管/删Tag (${remainingCount})` : `🗑️ 删本楼Tag (${remainingCount})`;
+                }
+                const freshMesText = document.querySelector(`#chat .mes[mesid="${mesId}"] .mes_text`);
+                if (freshMesText) mesTextEl = freshMesText;
+            },
+        });
     });
 
     submitBtn.addEventListener('click', () => {
@@ -3174,6 +3184,293 @@ function openParagraphModal({
 // ============================================================================
 // UI 3：消息操作栏按钮 & 智绘姬双击气泡注入
 // ============================================================================
+
+let activeTagManagerOverlay = null;
+let inlineDelObserver = null;
+let inlineDelDebounceTimer = null;
+
+function closeTagManagerModal() {
+    if (activeTagManagerOverlay) {
+        activeTagManagerOverlay.remove();
+        activeTagManagerOverlay = null;
+    }
+}
+
+async function deleteSingleImageTagForMessage(mesId, { index = -1, targetTag = '', skipConfirm = false } = {}) {
+    const idx = Number(mesId);
+    if (!Number.isInteger(idx) || idx < 0 || !chat[idx]) {
+        toastr.warning('未能定位到目标消息楼层。', '智绘姬·段落生图助手');
+        return { removedCount: 0, remainingCount: 0 };
+    }
+
+    const msg = chat[idx];
+    const oldMes = typeof msg.mes === 'string' ? msg.mes : '';
+    const chatu8Settings = getChatu8Settings() || {};
+    const startTag = chatu8Settings.startTag || 'image###';
+    const endTag = chatu8Settings.endTag || '###';
+
+    const totalBefore = countImageTagsInMessage(oldMes);
+    if (totalBefore <= 0) {
+        toastr.info(`第 #${idx} 楼当前没有 <image> 生图标签。`, '智绘姬·段落生图助手');
+        return { removedCount: 0, remainingCount: 0 };
+    }
+
+    if (!skipConfirm) {
+        const confirmed = window.confirm(
+            '确定删除这一条 <image> 生图标签吗？\n\n正文文字和其他图片不会被改动。',
+        );
+        if (!confirmed) {
+            return { removedCount: 0, remainingCount: totalBefore };
+        }
+    }
+
+    const { cleaned, removedCount, removedNormalizedTag } = removeSingleImageTagFromMessage(oldMes, {
+        index,
+        targetTag,
+        startTag,
+        endTag,
+    });
+
+    if (removedCount <= 0) {
+        toastr.warning('未能精确匹配到对应的 <image> 标签，可点楼层右上角 🗑️ 在列表中手动删除。', '智绘姬·段落生图助手');
+        return { removedCount: 0, remainingCount: totalBefore };
+    }
+
+    msg.mes = cleaned;
+    if (Array.isArray(msg.swipes) && typeof msg.swipe_id === 'number' && msg.swipes[msg.swipe_id] === oldMes) {
+        msg.swipes[msg.swipe_id] = cleaned;
+    }
+    if (msg.extra && Array.isArray(msg.extra.lockedTags) && removedNormalizedTag) {
+        msg.extra.lockedTags = msg.extra.lockedTags.filter(
+            (entry) => normalizeTagForMatch(entry) !== removedNormalizedTag,
+        );
+    }
+
+    try {
+        updateMessageBlock(idx, msg);
+    } catch (err) {
+        console.warn(`[${EXTENSION_NAME}] 局部刷新消息失败:`, err);
+    }
+
+    try {
+        await saveChatConditional();
+    } catch (err) {
+        console.warn(`[${EXTENSION_NAME}] 保存聊天记录失败:`, err);
+    }
+
+    const remainingCount = countImageTagsInMessage(cleaned);
+    setTimeout(() => {
+        injectMessageButtons();
+        scheduleInlineTagDeleteButtons(40);
+    }, 80);
+    toastr.success(
+        remainingCount > 0
+            ? `已删除第 #${idx} 楼的 1 个 <image> 标签（剩余 ${remainingCount} 个）`
+            : `已删除第 #${idx} 楼的最后 1 个 <image> 标签`,
+        '智绘姬·段落生图助手',
+    );
+    return { removedCount, remainingCount };
+}
+
+async function openManageImageTagsModal(mesId, { onChanged } = {}) {
+    const idx = Number(mesId);
+    if (!Number.isInteger(idx) || idx < 0 || !chat[idx]) {
+        toastr.warning('未能定位到目标消息楼层。', '智绘姬·段落生图助手');
+        return;
+    }
+
+    const chatu8Settings = getChatu8Settings() || {};
+    const startTag = chatu8Settings.startTag || 'image###';
+    const endTag = chatu8Settings.endTag || '###';
+
+    const rawMes = typeof chat[idx].mes === 'string' ? chat[idx].mes : '';
+    const items = extractImageTagsInfo(rawMes, startTag, endTag);
+    if (items.length === 0) {
+        toastr.info(`第 #${idx} 楼当前没有 <image> 生图标签。`, '智绘姬·段落生图助手');
+        return;
+    }
+
+    if (items.length === 1) {
+        const removed = await deleteImageTagsForMessage(idx);
+        if (removed > 0 && typeof onChanged === 'function') {
+            onChanged(0);
+        }
+        return;
+    }
+
+    closeTagManagerModal();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'st-chatu8-para-tags-overlay';
+    overlay.className = 'st-chatu8-para-overlay st-chatu8-para-tags-overlay';
+
+    const modal = document.createElement('div');
+    modal.id = 'st-chatu8-para-tags-modal';
+    modal.className = 'st-chatu8-para-modal st-chatu8-para-tags-modal';
+    overlay.appendChild(modal);
+
+    const renderList = () => {
+        const curRaw = typeof chat[idx]?.mes === 'string' ? chat[idx].mes : '';
+        const curItems = extractImageTagsInfo(curRaw, startTag, endTag);
+
+        if (curItems.length === 0) {
+            closeTagManagerModal();
+            return;
+        }
+
+        const listHtml = curItems
+            .map((item, i) => `
+                <div class="st-chatu8-para-tag-item" data-tag-index="${item.index}">
+                    <div class="st-chatu8-para-tag-meta">
+                        <div class="st-chatu8-para-tag-head">
+                            <span class="st-chatu8-para-tag-idx">#${i + 1}</span>
+                            <span class="st-chatu8-para-tag-anchor">${item.anchorText ? `📍 ${escapeHtml(item.anchorText)}` : '（无锚点文本）'}</span>
+                        </div>
+                        <div class="st-chatu8-para-tag-preview">${escapeHtml(item.promptPreview || '（空生图词）')}</div>
+                    </div>
+                    <button type="button" class="st-chatu8-para-mini-btn danger st-chatu8-para-tag-del-one" data-tag-index="${item.index}">删除</button>
+                </div>
+            `)
+            .join('');
+
+        modal.innerHTML = `
+            <div class="st-chatu8-para-modal-header">
+                <div class="st-chatu8-para-modal-title">
+                    <span>🗑️ 管理本楼生图 Tag</span>
+                    <span class="st-chatu8-para-modal-subtitle">第 #${idx} 楼 · 共 ${curItems.length} 个（点单个删除仅移除该条）</span>
+                </div>
+                <div class="st-chatu8-para-modal-header-actions">
+                    <button type="button" class="st-chatu8-para-close-btn" data-role="close-tags-modal" title="关闭">&times;</button>
+                </div>
+            </div>
+            <div class="st-chatu8-para-modal-body st-chatu8-para-tags-body">
+                <div class="st-chatu8-para-tag-list">${listHtml}</div>
+            </div>
+            <div class="st-chatu8-para-modal-footer">
+                <span class="st-chatu8-para-selection-status">正文文字不会被改动</span>
+                <div class="st-chatu8-para-footer-btns">
+                    <button type="button" class="st-chatu8-para-btn cancel" data-role="close-tags-modal">关闭</button>
+                    <button type="button" class="st-chatu8-para-btn danger" data-role="delete-all-tags-in-mgr">🗑️ 一键删全部 (${curItems.length})</button>
+                </div>
+            </div>
+        `;
+
+        modal.querySelectorAll('[data-role="close-tags-modal"]').forEach((btn) => {
+            btn.addEventListener('click', closeTagManagerModal);
+        });
+
+        modal.querySelector('[data-role="delete-all-tags-in-mgr"]')?.addEventListener('click', async () => {
+            const removed = await deleteImageTagsForMessage(idx);
+            if (removed > 0) {
+                if (typeof onChanged === 'function') onChanged(0);
+                closeTagManagerModal();
+            }
+        });
+
+        modal.querySelectorAll('.st-chatu8-para-tag-del-one').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const targetIdx = Number(btn.dataset.tagIndex);
+                const latestRaw = typeof chat[idx]?.mes === 'string' ? chat[idx].mes : '';
+                const latestItems = extractImageTagsInfo(latestRaw, startTag, endTag);
+                const targetItem = latestItems.find((it) => it.index === targetIdx) || latestItems[targetIdx];
+                if (!targetItem) return;
+
+                btn.disabled = true;
+                const { removedCount, remainingCount } = await deleteSingleImageTagForMessage(idx, {
+                    index: targetItem.index,
+                    targetTag: targetItem.pureTag,
+                    skipConfirm: true,
+                });
+                if (removedCount > 0) {
+                    if (typeof onChanged === 'function') onChanged(remainingCount);
+                    if (remainingCount <= 0) {
+                        closeTagManagerModal();
+                    } else {
+                        renderList();
+                    }
+                } else {
+                    btn.disabled = false;
+                }
+            });
+        });
+    };
+
+    overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) closeTagManagerModal();
+    });
+
+    renderList();
+    document.body.appendChild(overlay);
+    activeTagManagerOverlay = overlay;
+}
+
+function scheduleInlineTagDeleteButtons(delayMs = 180) {
+    if (inlineDelDebounceTimer) {
+        clearTimeout(inlineDelDebounceTimer);
+    }
+    inlineDelDebounceTimer = setTimeout(() => {
+        inlineDelDebounceTimer = null;
+        injectInlineTagDeleteButtons();
+    }, delayMs);
+}
+
+function injectInlineTagDeleteButtons() {
+    const settings = getSettings();
+    const shouldShow = settings.enabled && settings.inlineTagDeleteEnabled !== false;
+
+    if (!shouldShow) {
+        document.querySelectorAll('#chat .st-chatu8-para-inline-del-btn').forEach((el) => el.remove());
+        return;
+    }
+
+    // 清理已失去关联按钮的孤立 × 按钮
+    document.querySelectorAll('#chat .st-chatu8-para-inline-del-btn').forEach((el) => {
+        const prev = el.previousElementSibling;
+        if (!prev || !prev.matches?.('.st-chatu8-image-button')) {
+            el.remove();
+        }
+    });
+
+    const mesNodes = document.querySelectorAll('#chat .mes');
+    for (const mes of mesNodes) {
+        const mesText = mes.querySelector('.mes_text');
+        if (!mesText) continue;
+
+        const buttons = mesText.querySelectorAll('.st-chatu8-image-button');
+        if (!buttons.length) continue;
+
+        buttons.forEach((imgBtn, btnIdx) => {
+            const next = imgBtn.nextElementSibling;
+            if (next && next.classList?.contains('st-chatu8-para-inline-del-btn')) {
+                next.dataset.btnIndex = String(btnIdx);
+                return;
+            }
+
+            const delChip = document.createElement('button');
+            delChip.type = 'button';
+            delChip.className = 'st-chatu8-para-inline-del-btn';
+            delChip.textContent = '×';
+            delChip.title = '删除这一条 <image> 生图标签';
+            delChip.setAttribute('aria-label', '删除这一条生图标签');
+            delChip.dataset.btnIndex = String(btnIdx);
+
+            delChip.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const curInfo = getMesInfoFromElement(mes);
+                if (!curInfo) return;
+                const rawLink = imgBtn.dataset.link || imgBtn.dataset.imageTag || '';
+                const curIdx = Number(delChip.dataset.btnIndex);
+                deleteSingleImageTagForMessage(curInfo.mesId, {
+                    index: Number.isInteger(curIdx) ? curIdx : -1,
+                    targetTag: rawLink,
+                });
+            });
+
+            imgBtn.insertAdjacentElement('afterend', delChip);
+        });
+    }
+}
 
 async function deleteImageTagsForMessage(mesId) {
     const idx = Number(mesId);
@@ -3244,13 +3541,16 @@ function injectMessageButtons() {
         const tagCount = info ? countImageTagsInMessage(getMessageTextSafe(info.mesId)) : 0;
 
         if (tagCount > 0) {
+            const delTitle = tagCount > 1
+                ? `管理或删除本楼层 ${tagCount} 个生图标签（支持单个删除 / 一键全删）`
+                : '删除本楼层 1 个生图标签';
             if (existingDelBtn) {
-                existingDelBtn.title = `一键删除本楼层全部 ${tagCount} 个生图标签`;
+                existingDelBtn.title = delTitle;
                 existingDelBtn.dataset.tagCount = String(tagCount);
             } else {
                 const delBtn = document.createElement('div');
                 delBtn.className = 'mes_button fa-solid fa-trash-can interactable st-chatu8-para-del-tags-btn';
-                delBtn.title = `一键删除本楼层全部 ${tagCount} 个生图标签`;
+                delBtn.title = delTitle;
                 delBtn.dataset.tagCount = String(tagCount);
                 delBtn.setAttribute('role', 'button');
                 delBtn.setAttribute('tabindex', '0');
@@ -3260,7 +3560,7 @@ function injectMessageButtons() {
                     e.stopPropagation();
                     const curInfo = getMesInfoFromElement(mes);
                     if (!curInfo) return;
-                    deleteImageTagsForMessage(curInfo.mesId);
+                    openManageImageTagsModal(curInfo.mesId);
                 });
 
                 extraBar.prepend(delBtn);
@@ -3373,9 +3673,39 @@ function startObservers() {
         if (chatObserver) chatObserver.disconnect();
         chatObserver = new MutationObserver(() => {
             injectMessageButtons();
+            scheduleInlineTagDeleteButtons(120);
         });
         chatObserver.observe(chatEl, { childList: true });
+        if (inlineDelObserver) inlineDelObserver.disconnect();
+        inlineDelObserver = new MutationObserver((mutations) => {
+            let relevant = false;
+            for (const m of mutations) {
+                for (const n of m.addedNodes) {
+                    if (n instanceof Element && !n.classList.contains('st-chatu8-para-inline-del-btn')) {
+                        if (n.matches('.st-chatu8-image-button') || n.querySelector?.('.st-chatu8-image-button')) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+                if (relevant) break;
+                for (const n of m.removedNodes) {
+                    if (n instanceof Element && !n.classList.contains('st-chatu8-para-inline-del-btn')) {
+                        if (n.matches('.st-chatu8-image-button') || n.querySelector?.('.st-chatu8-image-button')) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+                if (relevant) break;
+            }
+            if (relevant) {
+                scheduleInlineTagDeleteButtons(160);
+            }
+        });
+        inlineDelObserver.observe(chatEl, { childList: true, subtree: true });
         injectMessageButtons();
+        scheduleInlineTagDeleteButtons(160);
     };
     attachChatObserver();
 
@@ -3393,24 +3723,31 @@ function startObservers() {
 
     eventSource.on(event_types.CHAT_CHANGED, () => {
         closeInlineParagraphSelect();
+        closeTagManagerModal();
         hideSelectionBar();
         cleanupActiveJob('切换聊天');
         clearAllChatu8LlmTracking();
         setTimeout(injectMessageButtons, 150);
+        scheduleInlineTagDeleteButtons(260);
     });
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (renderedId) => {
         if (activeInlineSession && Number(renderedId) === activeInlineSession.mesId) {
             closeInlineParagraphSelect();
         }
         setTimeout(injectMessageButtons, 60);
+        scheduleInlineTagDeleteButtons(220);
     });
     eventSource.on(event_types.USER_MESSAGE_RENDERED, (renderedId) => {
         if (activeInlineSession && Number(renderedId) === activeInlineSession.mesId) {
             closeInlineParagraphSelect();
         }
         setTimeout(injectMessageButtons, 60);
+        scheduleInlineTagDeleteButtons(220);
     });
-    eventSource.on(event_types.MORE_MESSAGES_LOADED, () => setTimeout(injectMessageButtons, 100));
+    eventSource.on(event_types.MORE_MESSAGES_LOADED, () => {
+        setTimeout(injectMessageButtons, 100);
+        scheduleInlineTagDeleteButtons(260);
+    });
 }
 
 // ============================================================================

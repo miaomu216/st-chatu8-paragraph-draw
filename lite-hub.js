@@ -1863,7 +1863,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.16',
+    pluginVersion = '1.4.17',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2720,13 +2720,14 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.16',
+    pluginVersion = '1.4.17',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
     syncParaSettingsUI,
     applyNavFilterClass,
     syncFloatingBall,
+    onInlineTagDeleteToggle,
     onTabChange,
     getRequestHeaders,
     bindOverlayVisualViewport,
@@ -6192,6 +6193,10 @@ export function openChatu8LiteHub({
                         <span>每楼右上角显示「段落生图」图标</span>
                     </label>
                     <label class="st-chatu8-para-option">
+                        <input type="checkbox" data-para-opt="inlineTagDeleteEnabled" ${paraSettings.inlineTagDeleteEnabled !== false ? 'checked' : ''} />
+                        <span>「生成图片」按钮旁显示快捷删 Tag「×」</span>
+                    </label>
+                    <label class="st-chatu8-para-option">
                         <input type="checkbox" data-para-opt="keepExistingImages" ${paraSettings.keepExistingImages ? 'checked' : ''} />
                         <span>选段生图保留同楼层已有旧图</span>
                     </label>
@@ -6278,6 +6283,9 @@ export function openChatu8LiteHub({
                 const key = chk.dataset.paraOpt;
                 paraSettings[key] = chk.checked;
                 syncParaSettingsUI?.();
+                if (key === 'inlineTagDeleteEnabled') {
+                    onInlineTagDeleteToggle?.();
+                }
                 await saveAllSettings();
             });
         });

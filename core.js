@@ -361,6 +361,152 @@ export function stripImageTagsFromMessage(rawMes) {
 }
 
 /**
+ * 规范化 tag 文本以便与 st-chatu8 按钮的 dataset.link / extra.lockedTags 精确对比
+ */
+export function normalizeTagForMatch(raw) {
+    return String(raw || '')
+        .trim()
+        .replaceAll('《', '<')
+        .replaceAll('》', '>')
+        .replace(/\r?\n/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function extractShortTextPreview(raw, maxLen = 72) {
+    const clean = String(raw || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!clean) return '';
+    return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+}
+
+/**
+ * 提取正文中所有 <image>...</image> 标签的元数据，供单条管理与精确删除使用
+ */
+export function extractImageTagsInfo(rawMes, startTag = 'image###', endTag = '###') {
+    if (!rawMes || typeof rawMes !== 'string') return [];
+
+    const escapedStart = escapeRegExp(startTag);
+    const escapedEnd = escapeRegExp(endTag);
+    const pureTagRegex = new RegExp(`${escapedStart}([\\s\\S]*?)${escapedEnd}`);
+    const imageBlockRegex = /[ \t]*<image\b[^>]*>([\s\S]*?)<\/image>[ \t]*(?:\r?\n)?/gi;
+
+    const results = [];
+    let match;
+    let index = 0;
+    while ((match = imageBlockRegex.exec(rawMes)) !== null) {
+        const inner = match[1] || '';
+        const pureMatch = inner.match(pureTagRegex);
+        const pureTag = pureMatch && pureMatch[1] ? pureMatch[1].trim() : '';
+        const normalizedPureTag = normalizeTagForMatch(pureTag);
+
+        let anchorText = extractRegexTextFromImageInner(inner)
+            .replace(/<\/imgthink>[\s\S]*$/i, '')
+            .replace(new RegExp(`${escapedStart}[\\s\\S]*$`), '')
+            .trim();
+        if (!anchorText) {
+            // 回退取该 <image> 之前最近的一段非标签正文
+            const before = rawMes
+                .slice(Math.max(0, match.index - 220), match.index)
+                .replace(/<image\b[^>]*>[\s\S]*?<\/image>/gi, '')
+                .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+            const lines = before
+                .split(/\r?\n+/)
+                .map((l) => extractShortTextPreview(l, 56))
+                .filter(Boolean);
+            anchorText = lines.length > 0 ? lines[lines.length - 1] : '';
+        } else {
+            anchorText = extractShortTextPreview(anchorText, 64);
+        }
+
+        const promptSource = pureTag || inner.replace(/<imgthink\b[^>]*>[\s\S]*?<\/imgthink>/gi, '').replace(/<regex\b[^>]*>[\s\S]*?<\/regex>/gi, '');
+        const promptPreview = extractShortTextPreview(promptSource, 96);
+
+        results.push({
+            index,
+            start: match.index,
+            end: match.index + match[0].length,
+            pureTag,
+            normalizedPureTag,
+            anchorText,
+            promptPreview,
+        });
+        index++;
+    }
+
+    return results;
+}
+
+/**
+ * 精确移除正文中的单个 <image>...</image> 标签（按 targetTag 优先精确匹配，其次按 index），保留其余标签与全部正文
+ */
+export function removeSingleImageTagFromMessage(rawMes, {
+    index = -1,
+    targetTag = '',
+    startTag = 'image###',
+    endTag = '###',
+} = {}) {
+    if (!rawMes || typeof rawMes !== 'string') {
+        return { cleaned: rawMes || '', removedCount: 0, removedPureTag: '', removedNormalizedTag: '', removedIndex: -1 };
+    }
+
+    const items = extractImageTagsInfo(rawMes, startTag, endTag);
+    if (items.length === 0) {
+        return { cleaned: rawMes, removedCount: 0, removedPureTag: '', removedNormalizedTag: '', removedIndex: -1 };
+    }
+
+    const normalizedTarget = normalizeTagForMatch(targetTag);
+    let hit = null;
+
+    if (normalizedTarget) {
+        // 1) 若同时给了 index 且该位置正好匹配 targetTag，优先命中它（兼容同文重复 tag）
+        if (Number.isInteger(index) && index >= 0 && index < items.length && items[index].normalizedPureTag === normalizedTarget) {
+            hit = items[index];
+        }
+        // 2) 全文精确匹配 normalizedPureTag
+        if (!hit) {
+            hit = items.find((item) => item.normalizedPureTag && item.normalizedPureTag === normalizedTarget) || null;
+        }
+        // 3) 兼容 st-chatu8 可能对结尾标点/包裹字符做轻微裁剪的情况（仅当唯一命中时才删，避免误删）
+        if (!hit && normalizedTarget.length >= 16) {
+            const prefix = normalizedTarget.slice(0, Math.min(48, normalizedTarget.length));
+            const fuzzyHits = items.filter((item) => {
+                if (!item.normalizedPureTag) return false;
+                return item.normalizedPureTag.includes(normalizedTarget)
+                    || normalizedTarget.includes(item.normalizedPureTag)
+                    || item.normalizedPureTag.startsWith(prefix);
+            });
+            if (fuzzyHits.length === 1) {
+                hit = fuzzyHits[0];
+            }
+        }
+    }
+
+    // 4) 若未提供 targetTag，则按有效 index 移除
+    if (!hit && !normalizedTarget && Number.isInteger(index) && index >= 0 && index < items.length) {
+        hit = items[index];
+    }
+
+    if (!hit) {
+        return { cleaned: rawMes, removedCount: 0, removedPureTag: '', removedNormalizedTag: '', removedIndex: -1 };
+    }
+
+    let cleaned = rawMes.slice(0, hit.start) + rawMes.slice(hit.end);
+    cleaned = cleaned.replace(/\r?\n{3,}/g, '\n\n').trimEnd();
+
+    return {
+        cleaned,
+        removedCount: 1,
+        removedPureTag: hit.pureTag,
+        removedNormalizedTag: hit.normalizedPureTag,
+        removedIndex: hit.index,
+    };
+}
+
+/**
  * 构建发送给智绘姬 LLM 的段落聚焦需求文本：
  * - singleImageOnly = true（每组合成单图）：
  *   * 若仅 1 组连续段落：合并生成 1 张单图，锚点锁定在该组最后一段末尾（兼容用户自定义模板）；
