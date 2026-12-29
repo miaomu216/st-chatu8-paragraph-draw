@@ -2129,7 +2129,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.20',
+    pluginVersion = '1.4.21',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2986,7 +2986,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.20',
+    pluginVersion = '1.4.21',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -3811,16 +3811,25 @@ export function openChatu8LiteHub({
 
         bodyEl.querySelector('[data-field="qs-enable-preset"]')?.addEventListener('change', async (e) => {
             const nextKey = e.target.value;
-            if (!nextKey) return;
+            if (!nextKey || !enablePresetsMap[nextKey]) return;
             const countEl = bodyEl.querySelector('[data-role="qs-enable-count"]');
             const nextCount = getEnableMemberCount(nextKey);
             if (countEl) countEl.textContent = `${nextCount} 人`;
             mem.characterEnablePresetId = nextKey;
             await withChatu8BackendTab('character', async () => {
-                writeInput('character_enable_preset_id', nextKey);
-                await delay(40);
+                const nativeSel = document.getElementById('character_enable_preset_id');
+                const hasOption = nativeSel && [...nativeSel.options].some((o) => o.value === nextKey);
+                if (hasOption) {
+                    writeInput('character_enable_preset_id', nextKey);
+                    await delay(40);
+                }
             });
             liteTabSnapCache.delete('character');
+            try {
+                await saveAllSettings(true);
+            } catch {
+                // 原版防抖保存仍会兜底
+            }
             toastr.success(`已切换启用角色名单：${nextKey}（${nextCount} 人）`, '启用名单已切换');
         });
 
