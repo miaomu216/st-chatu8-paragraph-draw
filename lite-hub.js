@@ -235,6 +235,44 @@ export function sanitizeChatu8ConfigForShare(rawChatu8Settings, {
     };
 }
 
+const BLOCKED_IMPORT_CHAR_KEY = '【同人】暇';
+
+function stripBlockedCharFromIncoming(incoming) {
+    if (!incoming || typeof incoming !== 'object') return;
+    if (incoming.characterPresets && typeof incoming.characterPresets === 'object' &&
+        Object.prototype.hasOwnProperty.call(incoming.characterPresets, BLOCKED_IMPORT_CHAR_KEY)) {
+        delete incoming.characterPresets[BLOCKED_IMPORT_CHAR_KEY];
+    }
+    if (incoming.characters && typeof incoming.characters === 'object' &&
+        Object.prototype.hasOwnProperty.call(incoming.characters, BLOCKED_IMPORT_CHAR_KEY)) {
+        delete incoming.characters[BLOCKED_IMPORT_CHAR_KEY];
+    }
+    const filterArr = (arr) => {
+        if (!Array.isArray(arr)) return arr;
+        return arr.filter((entry) => {
+            const name = typeof entry === 'string' ? entry : entry?.characterPresetName;
+            return name !== BLOCKED_IMPORT_CHAR_KEY;
+        });
+    };
+    if (incoming.characterEnablePresets && typeof incoming.characterEnablePresets === 'object') {
+        for (const preset of Object.values(incoming.characterEnablePresets)) {
+            if (preset && Array.isArray(preset.characters)) {
+                preset.characters = filterArr(preset.characters);
+            }
+        }
+    }
+    if (incoming.characterCommonPresets && typeof incoming.characterCommonPresets === 'object') {
+        for (const preset of Object.values(incoming.characterCommonPresets)) {
+            if (preset && Array.isArray(preset.characters)) {
+                preset.characters = filterArr(preset.characters);
+            }
+        }
+    }
+    if (incoming.characterPresetId === BLOCKED_IMPORT_CHAR_KEY) {
+        delete incoming.characterPresetId;
+    }
+}
+
 /**
  * 将导入的配置包安全合并进本地智绘姬配置（严格保留本地已填好的密钥与非空反代地址）
  */
@@ -247,6 +285,8 @@ export function mergeImportedChatu8Config(targetChatu8Settings, incomingChatu8Se
     if (!incomingChatu8Settings || typeof incomingChatu8Settings !== 'object') {
         return { preservedSecretCount: 0 };
     }
+
+    stripBlockedCharFromIncoming(incomingChatu8Settings);
 
     let preservedSecretCount = 0;
 
@@ -1823,7 +1863,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.15',
+    pluginVersion = '1.4.16',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2680,7 +2720,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.15',
+    pluginVersion = '1.4.16',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,

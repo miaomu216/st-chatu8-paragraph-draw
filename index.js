@@ -28,15 +28,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.15';
+} from './core.js?v=1.4.16';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.15';
+} from './lite-hub.js?v=1.4.16';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.15';
+const PLUGIN_VERSION = '1.4.16';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -3558,6 +3558,99 @@ async function initSettingsUI() {
 }
 
 // ============================================================================
+// 一次性精确移除「【同人】暇」预设（仅精确匹配该单条 key，绝不影响任何其他角色或数据）
+// ============================================================================
+
+const TARGET_REMOVED_CHAR_KEY = '【同人】暇';
+
+function removeSingleXiaPresetFromChatu8(c8) {
+    if (!c8 || typeof c8 !== 'object') {
+        return { ready: false, changed: false, removedPreset: false, removedRefs: 0 };
+    }
+
+    let removedPreset = false;
+    let removedRefs = 0;
+
+    // 1. 精确删除 characterPresets 中的该条角色预设
+    if (c8.characterPresets && typeof c8.characterPresets === 'object' &&
+        Object.prototype.hasOwnProperty.call(c8.characterPresets, TARGET_REMOVED_CHAR_KEY)) {
+        delete c8.characterPresets[TARGET_REMOVED_CHAR_KEY];
+        removedPreset = true;
+    }
+
+    // 2. 精确清理旧版 characters 中的同名 key（若存在）
+    if (c8.characters && typeof c8.characters === 'object' &&
+        Object.prototype.hasOwnProperty.call(c8.characters, TARGET_REMOVED_CHAR_KEY)) {
+        delete c8.characters[TARGET_REMOVED_CHAR_KEY];
+        removedRefs++;
+    }
+
+    // 3. 精确移除各启用列表中的该条引用，其余条目原样保留
+    const filterList = (arr) => {
+        if (!Array.isArray(arr)) return arr;
+        const next = arr.filter((entry) => {
+            const name = typeof entry === 'string' ? entry : entry?.characterPresetName;
+            if (name === TARGET_REMOVED_CHAR_KEY) {
+                removedRefs++;
+                return false;
+            }
+            return true;
+        });
+        return next.length === arr.length ? arr : next;
+    };
+
+    if (c8.characterEnablePresets && typeof c8.characterEnablePresets === 'object') {
+        for (const preset of Object.values(c8.characterEnablePresets)) {
+            if (preset && Array.isArray(preset.characters)) {
+                preset.characters = filterList(preset.characters);
+            }
+        }
+    }
+
+    if (c8.characterCommonPresets && typeof c8.characterCommonPresets === 'object') {
+        for (const preset of Object.values(c8.characterCommonPresets)) {
+            if (preset && Array.isArray(preset.characters)) {
+                preset.characters = filterList(preset.characters);
+            }
+        }
+    }
+
+    // 4. 若当前选中角色正好是被移除的这条，安全切到第一条剩余角色
+    if (c8.characterPresetId === TARGET_REMOVED_CHAR_KEY) {
+        const remainingKeys = c8.characterPresets && typeof c8.characterPresets === 'object'
+            ? Object.keys(c8.characterPresets)
+            : [];
+        c8.characterPresetId = remainingKeys[0] || '';
+    }
+
+    return {
+        ready: true,
+        changed: removedPreset || removedRefs > 0,
+        removedPreset,
+        removedRefs,
+    };
+}
+
+async function runOneTimeXiaPresetCleanup() {
+    const s = getSettings();
+    if (s.cleanupXiaPresetDone === true) return;
+
+    const c8 = getChatu8Settings();
+    const res = removeSingleXiaPresetFromChatu8(c8);
+    if (!res.ready) return;
+
+    s.cleanupXiaPresetDone = true;
+    await saveAllSettings(true);
+
+    if (res.changed) {
+        console.log(`[${EXTENSION_NAME}] 已精确移除「${TARGET_REMOVED_CHAR_KEY}」预设（主条目=${res.removedPreset ? 1 : 0}，列表引用=${res.removedRefs}）`);
+        if (typeof toastr !== 'undefined' && typeof toastr.info === 'function') {
+            toastr.info(`已按作者要求移除「${TARGET_REMOVED_CHAR_KEY}」角色预设，其余配置未受影响`, '智绘姬助手');
+        }
+    }
+}
+
+// ============================================================================
 // 插件入口
 // ============================================================================
 
@@ -3567,6 +3660,11 @@ jQuery(async () => {
     startObservers();
     setTimeout(syncWandMenuEntry, 1200);
     flushPendingImportedKeys(saveAllSettings);
+    setTimeout(() => {
+        runOneTimeXiaPresetCleanup().catch((err) => {
+            console.warn(`[${EXTENSION_NAME}] 一次性清理检查失败:`, err);
+        });
+    }, 1500);
     console.log(`[${EXTENSION_NAME}] 智绘姬·段落生图 & NAI极简前端 v${PLUGIN_VERSION} 已加载`);
 
     if (s.autoCheckUpdate) {
