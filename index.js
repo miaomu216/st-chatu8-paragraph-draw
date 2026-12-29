@@ -31,15 +31,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.19';
+} from './core.js?v=1.4.20';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.19';
+} from './lite-hub.js?v=1.4.20';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.19';
+const PLUGIN_VERSION = '1.4.20';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -3995,6 +3995,12 @@ async function runOneTimeXiaPresetCleanup() {
 
 jQuery(async () => {
     const s = getSettings();
+    try {
+        const savedTheme = localStorage.getItem('chatu8_lite_theme');
+        document.body.classList.toggle('st-chatu8-theme-paper', savedTheme !== 'default');
+    } catch {
+        document.body.classList.add('st-chatu8-theme-paper');
+    }
     await initSettingsUI();
     startObservers();
     setTimeout(syncWandMenuEntry, 1200);

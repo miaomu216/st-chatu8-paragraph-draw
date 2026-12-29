@@ -60,6 +60,11 @@
 
 ## 📝 更新日志
 
+- **`v1.4.20`**
+  - **信纸主题全插件统一联动**：启动与切换主题时同步 `body.st-chatu8-theme-paper`，覆盖悬浮球（保留生词中断红色警告脉冲）、划词浮窗工具条、内联选段左侧序号轨与顶部悬浮条、段落生图弹窗及本楼 Tag 管理小窗。
+  - **修复深色酒馆主题下 `<select>` 下拉框与 `⋯` 菜单变黑底棕字的问题**：补充 `color-scheme: light` 与作用域 `!important` 锁死米白纸底与清晰棕褐墨字。
+  - **优化手机窄屏头部布局**：`@media (max-width: 640px)` 下改为整齐两行排布，避免标题被挤成竖列。
+  - **内联选段高亮改为清爽下划波浪线**：替换原有紫色方框（信纸主题为朱砂封蜡红波浪线，默认主题为淡紫波浪线）。
 - **`v1.4.19`**
   - **修复快捷删 Tag `×` 干扰原版智绘姬折叠/隐藏按钮关联的问题**：将 `×` 按钮改插到原版「生成图片」按钮前方（`beforebegin`），确保原版 `span.previousElementSibling` 始终指向 `.st-chatu8-image-button`（全面恢复隐藏/折叠/视频/状态关联）。
   - **修复「快速上手」下拉框默认错显第一项的 bug**：`renderOptionsHtml()` 现同时兼容 `opt.selected` 与 `opt.value === selectSnap.value`，并补齐 `qs-enable-preset` / `qs-llm-profile` 选中标记。

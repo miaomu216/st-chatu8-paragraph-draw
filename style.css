@@ -2606,18 +2606,28 @@ body.st-chatu8-lite-open .st-chatu8-lite-fab {
     -webkit-user-select: none !important;
 }
 
-/* 选中段落/对话卡高亮：采用 0 布局占位的 box-shadow，不改变任何边距、字距或头像框排版 */
+/* 选中段落/对话卡高亮：清爽下划波浪线（0 布局占位，不破坏排版与头像框） */
 .st-chatu8-inline-unit-selected {
-    box-shadow: inset 0 0 0 9999px rgba(139, 92, 246, 0.08), 0 0 0 1.5px rgba(139, 92, 246, 0.65) !important;
-    border-radius: 6px;
+    box-shadow: none !important;
+    background-color: transparent !important;
+    text-decoration-line: underline !important;
+    text-decoration-style: wavy !important;
+    text-decoration-color: rgba(139, 92, 246, 0.78) !important;
+    text-decoration-thickness: 1.6px !important;
+    text-underline-offset: 4px !important;
+    text-decoration-skip-ink: none !important;
 }
 
 .st-chatu8-inline-range-hl {
     position: absolute;
     pointer-events: none;
-    border-radius: 6px;
-    background: rgba(139, 92, 246, 0.09);
-    box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.65);
+    border-radius: 0;
+    background-color: transparent;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='5' viewBox='0 0 12 5'%3E%3Cpath d='M0 3 Q 3 0.5, 6 3 T 12 3' fill='none' stroke='%238b5cf6' stroke-opacity='0.82' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat: repeat-x;
+    background-position: left bottom;
+    background-size: 12px 5px;
+    box-shadow: none;
     z-index: 2;
 }
 
@@ -4430,4 +4440,280 @@ details.st-chatu8-lite-global-fold[open] > .st-chatu8-lite-global-fold-summary::
 
 .st-chatu8-llm-stop-btn i {
     font-size: 12px;
+}
+
+/* ============================================================================
+ * 全局信纸主题联动 & 深色主题兼容修复（覆盖悬浮球 / 划词条 / 内联选段 / 段落弹窗 / 删Tag窗 / 下拉框 / ⋯菜单）
+ * ============================================================================ */
+
+/* 1) 修复深色酒馆主题下 <select>、<option> 与「⋯」菜单被覆盖成黑底棕字的问题 */
+body.st-chatu8-theme-paper .st-chatu8-lite-modal[data-lite-theme="paper"],
+body.st-chatu8-theme-paper .st-chatu8-para-modal,
+body.st-chatu8-theme-paper .st-chatu8-lite-vg-modal[data-lite-theme="paper"] {
+    color-scheme: light;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] select,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-select,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-select option,
+.st-chatu8-lite-modal[data-lite-theme="paper"] select option,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-input,
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-para-demand-input,
+body.st-chatu8-theme-paper .st-chatu8-para-modal .st-chatu8-para-demand-input,
+body.st-chatu8-theme-paper .st-chatu8-lite-vg-modal .st-chatu8-lite-input {
+    background-color: #fffdf9 !important;
+    color: #3a2e25 !important;
+    border-color: #cdb897 !important;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-more-panel,
+.st-chatu8-lite-modal[data-lite-theme="paper"][data-ui-mode="simple"] .st-chatu8-lite-more-panel {
+    background: #fffdf8 !important;
+    color: #3a2e25 !important;
+    border: 1px solid #cdb897 !important;
+    box-shadow: 0 12px 30px rgba(66, 46, 24, 0.28) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-more-panel > button,
+.st-chatu8-lite-modal[data-lite-theme="paper"][data-ui-mode="simple"] .st-chatu8-lite-more-panel > button {
+    background: transparent !important;
+    color: #3a2e25 !important;
+    border-color: transparent !important;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-more-panel > button:hover,
+.st-chatu8-lite-modal[data-lite-theme="paper"][data-ui-mode="simple"] .st-chatu8-lite-more-panel > button:hover {
+    background: #f4ead6 !important;
+    color: #2f231a !important;
+}
+
+.st-chatu8-lite-modal[data-lite-theme="paper"] .st-chatu8-lite-more-panel > button.danger-mini,
+.st-chatu8-lite-modal[data-lite-theme="paper"][data-ui-mode="simple"] .st-chatu8-lite-more-panel > button.danger-mini {
+    color: #a6342c !important;
+}
+
+/* 2) 悬浮球信纸配色（保留生词中断红色警告状态） */
+body.st-chatu8-theme-paper #st-chatu8-lite-fab:not(.is-llm-stopping),
+body.st-chatu8-theme-paper .st-chatu8-lite-fab:not(.is-llm-stopping) {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    border: 1.5px solid #e6d3b3 !important;
+    color: #fffaf2 !important;
+    box-shadow: 0 8px 22px rgba(92, 46, 30, 0.36) !important;
+}
+
+/* 3) 划词浮窗工具条 */
+body.st-chatu8-theme-paper #st-chatu8-para-selection-bar {
+    background: #fffdf8 !important;
+    border: 1px solid #cdb897 !important;
+    box-shadow: 0 10px 26px rgba(66, 46, 24, 0.28) !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-sel-btn {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    color: #fffaf2 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-sel-btn.secondary {
+    background: #f5ecdb !important;
+    border: 1px solid #cdb897 !important;
+    color: #3a2e25 !important;
+}
+
+/* 4) 内联「边看边滑」选段左侧序号轨 & 顶部悬浮条 */
+body.st-chatu8-theme-paper .st-chatu8-inline-dock-bar {
+    background: #fffdf8 !important;
+    border: 1px solid #cdb897 !important;
+    color: #3a2e25 !important;
+    box-shadow: 0 10px 28px rgba(66, 46, 24, 0.26) !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-inline-chip {
+    background: #f6eee0 !important;
+    border: 1px solid #d7c5a8 !important;
+    color: #3a2e25 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-inline-gutter-slot.is-selected::before {
+    background: linear-gradient(180deg, #b85b46, #963f2e) !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-inline-rail-badge {
+    background: #fbf6eb !important;
+    border-color: #cdb897 !important;
+    color: #4b3b2d !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-inline-gutter-slot.is-selected .st-chatu8-inline-rail-badge {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    border-color: #8f3d2c !important;
+    color: #fffaf2 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-inline-unit-selected {
+    box-shadow: none !important;
+    background-color: transparent !important;
+    text-decoration-line: underline !important;
+    text-decoration-style: wavy !important;
+    text-decoration-color: rgba(184, 91, 70, 0.85) !important;
+    text-decoration-thickness: 1.6px !important;
+    text-underline-offset: 4px !important;
+    text-decoration-skip-ink: none !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-inline-range-hl {
+    background-color: transparent !important;
+    box-shadow: none !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='5' viewBox='0 0 12 5'%3E%3Cpath d='M0 3 Q 3 0.5, 6 3 T 12 3' fill='none' stroke='%23b85b46' stroke-opacity='0.88' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") !important;
+    background-repeat: repeat-x !important;
+    background-position: left bottom !important;
+    background-size: 12px 5px !important;
+}
+
+/* 5) 段落生图弹窗 & 本楼 Tag 管理小窗统一信纸化 */
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) {
+    color: #3a2e25 !important;
+    background-color: #f8f2e4 !important;
+    background-image:
+        repeating-linear-gradient(
+            to bottom,
+            transparent 0px,
+            transparent 31px,
+            rgba(166, 138, 100, 0.09) 31px,
+            rgba(166, 138, 100, 0.09) 32px
+        ),
+        radial-gradient(ellipse at top right, rgba(255, 252, 243, 0.9), transparent 60%) !important;
+    border: 1px solid #d5c4a7 !important;
+    box-shadow: 0 20px 56px rgba(66, 46, 24, 0.3), inset 0 0 0 1px rgba(255, 253, 247, 0.85) !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-modal-header {
+    background: linear-gradient(180deg, #f3ebda, #ede2cc) !important;
+    border-bottom: 1px solid #dfd1b8 !important;
+    color: #2f231a !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-modal-title > span:first-child {
+    font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+    color: #2f231a !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-modal-subtitle,
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-hint-row,
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-demand-box label,
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-option,
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-selection-status {
+    color: #5b4838 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-modal-footer {
+    background: linear-gradient(180deg, #efe5d3, #eadec8) !important;
+    border-top: 1px solid #dfd1b8 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-close-btn {
+    color: #6b5847 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-mini-btn,
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-btn.cancel {
+    background: #fbf6eb !important;
+    border-color: #cdb897 !important;
+    color: #4b3b2d !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-btn.primary {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    border-color: #8f3d2c !important;
+    color: #fffaf2 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-item {
+    background: #fffdf8 !important;
+    border: 1px solid #e2d4bc !important;
+    color: #3a2e25 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-item.selected {
+    background: #f9eee4 !important;
+    border-color: #b85b46 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-item.selected .st-chatu8-para-index {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    color: #fffaf2 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-index {
+    background: #efe6d4 !important;
+    color: #6b5847 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-options-fold {
+    background: #fffdf8 !important;
+    border: 1px solid #e2d4bc !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-option input[type="checkbox"]:checked {
+    background: linear-gradient(135deg, #b85b46, #963f2e) !important;
+    border-color: #8f3d2c !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-tag-item {
+    background: #fffdf8 !important;
+    border-color: #e2d4bc !important;
+    color: #3a2e25 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-tag-idx {
+    background: #b5654e !important;
+    color: #fffaf2 !important;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-tag-anchor,
+body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-chatu8-para-tag-preview {
+    color: #3a2e25 !important;
+}
+
+/* 6) 手机窄屏下头部优雅排布为两行，避免标题被挤成竖列 */
+@media (max-width: 640px) {
+    .st-chatu8-lite-modal .st-chatu8-lite-header {
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        gap: 6px 8px !important;
+        padding: 10px 12px 8px !important;
+    }
+
+    .st-chatu8-lite-modal .st-chatu8-lite-header .st-chatu8-para-modal-title {
+        flex: 1 1 100% !important;
+        min-width: 0 !important;
+        padding-right: 34px !important;
+    }
+
+    .st-chatu8-lite-modal .st-chatu8-lite-title-main {
+        flex-wrap: nowrap !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        font-size: 15px !important;
+    }
+
+    .st-chatu8-lite-modal .st-chatu8-lite-header .st-chatu8-para-modal-header-actions {
+        width: 100% !important;
+        display: flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+        flex-wrap: nowrap !important;
+    }
+
+    .st-chatu8-lite-modal .st-chatu8-lite-header [data-role="lite-close"] {
+        position: absolute !important;
+        top: 8px !important;
+        right: 10px !important;
+    }
+
+    .st-chatu8-lite-modal .st-chatu8-lite-header {
+        position: relative !important;
+    }
 }

@@ -2129,7 +2129,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.19',
+    pluginVersion = '1.4.20',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2986,7 +2986,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.19',
+    pluginVersion = '1.4.20',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -3100,6 +3100,7 @@ export function openChatu8LiteHub({
     modal.className = 'st-chatu8-para-modal st-chatu8-lite-modal';
     modal.dataset.uiMode = uiMode;
     modal.dataset.liteTheme = liteTheme;
+    document.body.classList.toggle('st-chatu8-theme-paper', liteTheme === 'paper');
 
     modal.innerHTML = `
         <div class="st-chatu8-para-modal-header st-chatu8-lite-header">
@@ -3210,6 +3211,7 @@ export function openChatu8LiteHub({
     const syncLiteTheme = (nextTheme) => {
         liteTheme = nextTheme === 'default' ? 'default' : 'paper';
         modal.dataset.liteTheme = liteTheme;
+        document.body.classList.toggle('st-chatu8-theme-paper', liteTheme === 'paper');
         try {
             localStorage.setItem(LITE_THEME_STORAGE_KEY, liteTheme);
         } catch {
