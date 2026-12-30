@@ -792,19 +792,22 @@ export function rewriteLlmImageResponse(
     if (!reply || typeof reply !== 'string') return reply;
     if (!hasImageBlockInResponse(reply)) return reply;
 
-    // 临时保护顶层思考块（如 <Tag_think>/<think>/<thinking> 等），防止思考过程里举例提到的
-    // `<images>` / `<image>` / `</Tag_think>` 干扰真实容器匹配（会导致单图筛选误选思考块并被原版 removeThinkingTags 整段切掉）
-    const THINK_PAIR_RE = /<(?:thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)\b[^>]*>[\s\S]*?<\/(?:thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)>/gi;
+    // 临时保护完整思考块（严格使用反向引用 \1 匹配同名闭合标签，避免 `<Tag_think>` 被正文里的 `</think>` 提前截断）
+    // 以及 HTML 注释块，防止注释/思考示例中的 `<images>` / `<image>` / `</Tag_think>` 干扰真实容器匹配
+    const THINK_PAIR_RE = /<(thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)\b[^>]*>[\s\S]*?<\/\1>/gi;
     const THINK_CLOSE_RE = /<\/(?:thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)>/gi;
-    const protectedThinks = [];
-    const thinkTokenPrefix = '@@CHATU8_PARA_PROTECT_THINK_';
-    let workingReply = reply.replace(THINK_PAIR_RE, (match) => {
-        const token = `${thinkTokenPrefix}${protectedThinks.length}@@`;
-        protectedThinks.push({ token, original: match });
+    const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+    const protectedBlocks = [];
+    const tokenPrefix = '@@CHATU8_PARA_PROTECT_BLOCK_';
+    const maskBlock = (match) => {
+        const token = `${tokenPrefix}${protectedBlocks.length}@@`;
+        protectedBlocks.push({ token, original: match });
         return token;
-    });
+    };
 
-    // 兼容思考块正文内引用了 `</Tag_think>` 反引号示例导致的孤立闭合标签：
+    let workingReply = reply.replace(THINK_PAIR_RE, maskBlock).replace(HTML_COMMENT_RE, maskBlock);
+
+    // 兼容思考块正文内引用了 `</Tag_think>` 反引号示例或嵌套思考块导致的孤立闭合标签：
     // 若残留的闭合思考标签之后仍存在真实 <image>...</image> 块，仅对最后一个孤立闭合标签之后的内容执行重写
     let headPrefix = '';
     const closeMatches = [...workingReply.matchAll(THINK_CLOSE_RE)];
@@ -818,12 +821,23 @@ export function rewriteLlmImageResponse(
         }
     }
 
-    const restoreProtectedThinks = (text) => {
+    const stripMaskTokens = (text) => String(text || '').replace(/@@CHATU8_PARA_PROTECT_BLOCK_\d+@@/g, ' ');
+
+    const restoreProtectedBlocks = (text) => {
         let out = text;
-        for (const item of protectedThinks) {
+        for (let i = protectedBlocks.length - 1; i >= 0; i--) {
+            const item = protectedBlocks[i];
             out = out.replaceAll(item.token, () => item.original);
         }
         return out;
+    };
+
+    const ensureSafeResult = (candidate) => {
+        const restored = restoreProtectedBlocks(candidate);
+        if (!hasImageBlockInResponse(restored)) {
+            return reply;
+        }
+        return restored;
     };
 
     const cleanFallbackAnchor = String(anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
@@ -872,7 +886,7 @@ export function rewriteLlmImageResponse(
                         let conflict = false;
                         for (let i = 0; i < keptCount; i++) {
                             const rawRx = extractRegexTextFromImageInner(matches[i][1]);
-                            const gIdx = findBestCandidateAnchorIndex(rawRx, matches[i][1], validGroups);
+                            const gIdx = findBestCandidateAnchorIndex(rawRx, stripMaskTokens(matches[i][1]), validGroups);
                             if (gIdx < 0 || matchedGroupSet.has(gIdx)) {
                                 conflict = true;
                                 break;
@@ -895,7 +909,7 @@ export function rewriteLlmImageResponse(
                 let bestScore = -1;
                 for (let i = 0; i < matches.length; i++) {
                     const rawRx = extractRegexTextFromImageInner(matches[i][1]);
-                    const s = scoreImageAgainstCandidate(rawRx, matches[i][1], target);
+                    const s = scoreImageAgainstCandidate(rawRx, stripMaskTokens(matches[i][1]), target);
                     if (s > bestScore) {
                         bestScore = s;
                         bestIdx = i;
@@ -914,7 +928,7 @@ export function rewriteLlmImageResponse(
                         pairScores.push({
                             gIdx,
                             mIdx,
-                            score: scoreImageAgainstCandidate(rawRx, matches[mIdx][1], targetPool[gIdx]),
+                            score: scoreImageAgainstCandidate(rawRx, stripMaskTokens(matches[mIdx][1]), targetPool[gIdx]),
                         });
                     }
                 }
@@ -971,7 +985,7 @@ export function rewriteLlmImageResponse(
         const totalImgs = matches.length;
         const matchedIndices = matches.map((m) => {
             const rawRx = extractRegexTextFromImageInner(m[1]);
-            return findBestCandidateAnchorIndex(rawRx, m[1], candidatePool);
+            return findBestCandidateAnchorIndex(rawRx, stripMaskTokens(m[1]), candidatePool);
         });
 
         // 检测是否发生了「多张图全部撞到同一个末尾锚点 / 未匹配」的堆叠情况
@@ -1027,15 +1041,16 @@ export function rewriteLlmImageResponse(
     };
 
     const containerMatches = [...workingReply.matchAll(/<images\b[^>]*>([\s\S]*?)<\/images>/gi)];
-    if (containerMatches.length > 0) {
-        const last = containerMatches[containerMatches.length - 1];
+    const validContainers = containerMatches.filter((m) => hasImageBlockInResponse(m[1]));
+    if (validContainers.length > 0) {
+        const last = validContainers[validContainers.length - 1];
         const startIdx = last.index;
         const endIdx = startIdx + last[0].length;
         const rewrittenInner = rewriteChunk(last[1]);
-        return restoreProtectedThinks(
+        return ensureSafeResult(
             `${headPrefix}${workingReply.slice(0, startIdx)}<images>${rewrittenInner}</images>${workingReply.slice(endIdx)}`,
         );
     }
 
-    return restoreProtectedThinks(`${headPrefix}${rewriteChunk(workingReply)}`);
+    return ensureSafeResult(`${headPrefix}${rewriteChunk(workingReply)}`);
 }
