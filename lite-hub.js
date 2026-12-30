@@ -273,6 +273,152 @@ function stripBlockedCharFromIncoming(incoming) {
     }
 }
 
+const RECOGNIZED_CHATU8_CONFIG_KEYS = [
+    'characterPresets',
+    'outfitPresets',
+    'characterEnablePresets',
+    'characterCommonPresets',
+    'outfitEnablePresets',
+    'yushe',
+    'novelai_profiles',
+    'llm_profiles',
+    'test_context_profiles',
+    'regex_profiles',
+    'word_replacement_profiles',
+    'demand_profiles',
+    'personaProfiles',
+    'vibePresets',
+    'vibeGroups',
+    'charRefPresets',
+    'charRefGroups',
+    'preciseCharRefGroups',
+    'characters',
+    'outfits',
+];
+
+export function hasRecognizedChatu8ConfigSection(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    return RECOGNIZED_CHATU8_CONFIG_KEYS.some((key) => (
+        Object.prototype.hasOwnProperty.call(obj, key)
+        && obj[key] !== null
+        && obj[key] !== undefined
+        && typeof obj[key] === 'object'
+    ));
+}
+
+let activeReloadCountdownState = null;
+
+function clearActiveReloadCountdownPopup() {
+    if (!activeReloadCountdownState) return;
+    if (activeReloadCountdownState.tickTimer) {
+        clearInterval(activeReloadCountdownState.tickTimer);
+    }
+    if (activeReloadCountdownState.reloadTimer) {
+        clearTimeout(activeReloadCountdownState.reloadTimer);
+    }
+    if (activeReloadCountdownState.dismissTimer) {
+        clearTimeout(activeReloadCountdownState.dismissTimer);
+    }
+    if (activeReloadCountdownState.el?.parentNode) {
+        activeReloadCountdownState.el.remove();
+    }
+    activeReloadCountdownState = null;
+}
+
+function showCancellableReloadPopup({
+    restoredImgCount = 0,
+    delaySeconds = 5,
+    onTick = null,
+    onCancel = null,
+} = {}) {
+    clearActiveReloadCountdownPopup();
+
+    const safeSeconds = Math.max(1, Math.floor(Number(delaySeconds) || 5));
+    let remaining = safeSeconds;
+    let cancelled = false;
+
+    const restoredTip = restoredImgCount > 0 ? `（已还原 ${restoredImgCount} 张预览图）` : '';
+
+    const el = document.createElement('div');
+    el.id = 'st-chatu8-lite-reload-popup';
+    el.className = 'st-chatu8-lite-reload-popup';
+    el.setAttribute('role', 'alert');
+    el.innerHTML = `
+        <div class="st-chatu8-lite-reload-popup-row">
+            <span class="st-chatu8-lite-reload-popup-icon" data-role="icon">✅</span>
+            <div class="st-chatu8-lite-reload-popup-body">
+                <div class="st-chatu8-lite-reload-popup-title" data-role="title">配置导入并保存成功${escapeHtml(restoredTip)}</div>
+                <div class="st-chatu8-lite-reload-popup-desc" data-role="desc">将在 <b data-role="sec">${remaining}</b> 秒后自动刷新页面以完整加载新配置</div>
+                <div class="st-chatu8-lite-reload-popup-hint" data-role="hint">点击此弹窗可取消自动刷新</div>
+            </div>
+        </div>
+        <div class="st-chatu8-lite-reload-popup-bar"><div class="st-chatu8-lite-reload-popup-bar-fill" style="animation-duration:${safeSeconds}s"></div></div>
+    `;
+    document.body.appendChild(el);
+
+    const state = {
+        el,
+        tickTimer: null,
+        reloadTimer: null,
+        dismissTimer: null,
+    };
+    activeReloadCountdownState = state;
+
+    const iconEl = el.querySelector('[data-role="icon"]');
+    const titleEl = el.querySelector('[data-role="title"]');
+    const descEl = el.querySelector('[data-role="desc"]');
+    const hintEl = el.querySelector('[data-role="hint"]');
+    const secEl = el.querySelector('[data-role="sec"]');
+
+    const cancelReload = () => {
+        if (cancelled) {
+            clearActiveReloadCountdownPopup();
+            return;
+        }
+        cancelled = true;
+        if (state.tickTimer) {
+            clearInterval(state.tickTimer);
+            state.tickTimer = null;
+        }
+        if (state.reloadTimer) {
+            clearTimeout(state.reloadTimer);
+            state.reloadTimer = null;
+        }
+        el.classList.add('is-cancelled');
+        if (iconEl) iconEl.textContent = '🛑';
+        if (titleEl) titleEl.textContent = '已取消自动刷新';
+        if (descEl) descEl.textContent = `配置已安全保存${restoredTip}，稍后手动刷新酒馆即可完整生效`;
+        if (hintEl) hintEl.textContent = '再次点击可关闭此提示';
+        if (typeof onCancel === 'function') onCancel();
+        state.dismissTimer = setTimeout(() => {
+            if (activeReloadCountdownState === state) {
+                clearActiveReloadCountdownPopup();
+            }
+        }, 3500);
+    };
+
+    el.addEventListener('click', cancelReload);
+
+    if (typeof onTick === 'function') onTick(remaining);
+
+    state.tickTimer = setInterval(() => {
+        if (cancelled) return;
+        remaining = Math.max(0, remaining - 1);
+        if (secEl) secEl.textContent = String(remaining);
+        if (remaining > 0 && typeof onTick === 'function') {
+            onTick(remaining);
+        }
+    }, 1000);
+
+    state.reloadTimer = setTimeout(() => {
+        if (cancelled) return;
+        clearActiveReloadCountdownPopup();
+        location.reload();
+    }, safeSeconds * 1000);
+
+    return { cancel: cancelReload };
+}
+
 /**
  * 将导入的配置包安全合并进本地智绘姬配置（严格保留本地已填好的密钥与非空反代地址）
  */
@@ -2129,7 +2275,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.21',
+    pluginVersion = '1.4.22',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -2986,7 +3132,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.21',
+    pluginVersion = '1.4.22',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,
@@ -4091,6 +4237,10 @@ export function openChatu8LiteHub({
                     }).sanitized;
                 }
 
+                if (!hasRecognizedChatu8ConfigSection(cleanIncoming)) {
+                    throw new Error('该配置文件中未找到可识别的智绘姬配置字段（如角色、服装、画风、LLM 或正则预设），已中止导入。');
+                }
+
                 if (mergeMode === 'replace' && chatu8Target.configImageStorage && typeof chatu8Target.configImageStorage === 'object') {
                     for (const k of Object.keys(chatu8Target.configImageStorage)) {
                         if (k.startsWith('cfgimg_')) {
@@ -4120,24 +4270,27 @@ export function openChatu8LiteHub({
                     }
                 }
 
-                btn.textContent = '正在保存配置到酒馆...';
-                await Promise.race([
-                    saveAllSettings(true),
-                    delay(10000).then(() => {
-                        saveAllSettings(false);
-                    }),
-                ]);
+                btn.textContent = '正在保存配置到酒馆（请勿关闭页面）...';
+                await saveAllSettings(true, { throwOnError: true });
 
                 pendingImportBundle = null;
-                btn.textContent = '✅ 导入完成，正在刷新...';
-                const restoredTip = restoredImgCount > 0 ? `（已还原 ${restoredImgCount} 张预览图）` : '';
-                toastr.success(`配置导入成功${restoredTip}！即将自动刷新酒馆以完整加载新角色与预设...`, '🎉 导入完成');
-                setTimeout(() => {
-                    location.reload();
-                }, 900);
+                showCancellableReloadPopup({
+                    restoredImgCount,
+                    delaySeconds: 5,
+                    onTick: (sec) => {
+                        if (btn.isConnected) {
+                            btn.textContent = `✅ 已保存，${sec}s 后刷新（点上方提示取消）`;
+                        }
+                    },
+                    onCancel: () => {
+                        if (btn.isConnected) {
+                            btn.textContent = '已取消自动刷新（可手动刷新生效）';
+                        }
+                    },
+                });
             } catch (err) {
                 console.error('[st-chatu8-lite] 应用导入配置失败:', err);
-                toastr.error(`导入过程中出错：${err?.message || String(err)}`, '导入失败');
+                toastr.error(`导入未能完成保存：${err?.message || String(err)}`, '导入未成功（已阻止刷新）');
                 btn.disabled = false;
                 btn.innerHTML = origHtml;
             }
@@ -4151,8 +4304,8 @@ export function openChatu8LiteHub({
             const text = await file.text();
             const parsed = JSON.parse(text);
             const payload = parsed?.format === SHARE_BUNDLE_MAGIC ? parsed.chatu8Settings : parsed;
-            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-                toastr.error('该 JSON 文件不是有效的智绘姬配置包。', '文件格式不支持');
+            if (!hasRecognizedChatu8ConfigSection(payload)) {
+                toastr.error('该 JSON 文件不含可识别的智绘姬配置字段（如角色、服装、画风、LLM 或正则预设）。', '文件格式不支持');
                 return;
             }
             pendingImportBundle = parsed;
@@ -4168,6 +4321,8 @@ export function openChatu8LiteHub({
         } catch (err) {
             console.error('[st-chatu8-lite] 解析导入 JSON 失败:', err);
             toastr.error('读取 JSON 配置文件失败，请确认文件未损坏。', '导入失败');
+        } finally {
+            fileInputEl.value = '';
         }
     });
 

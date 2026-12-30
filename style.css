@@ -4717,3 +4717,158 @@ body.st-chatu8-theme-paper .st-chatu8-para-modal:not(.st-chatu8-lite-modal) .st-
         position: relative !important;
     }
 }
+
+/* 导入成功 5 秒缓冲倒计时弹窗（点击取消刷新） */
+.st-chatu8-lite-reload-popup {
+    position: fixed;
+    top: max(18px, env(safe-area-inset-top, 18px));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 999999;
+    width: min(440px, calc(100vw - 24px));
+    background: linear-gradient(135deg, rgba(30, 34, 48, 0.97), rgba(22, 25, 36, 0.98));
+    color: #f3f4f8;
+    border: 1px solid rgba(110, 231, 183, 0.48);
+    border-radius: 14px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+    overflow: hidden;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-color 0.2s ease, transform 0.16s ease, box-shadow 0.2s ease;
+}
+
+.st-chatu8-lite-reload-popup:hover {
+    transform: translateX(-50%) translateY(-1px);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+
+.st-chatu8-lite-reload-popup.is-cancelled {
+    border-color: rgba(251, 191, 36, 0.55);
+}
+
+.st-chatu8-lite-reload-popup-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px 10px;
+}
+
+.st-chatu8-lite-reload-popup-icon {
+    font-size: 18px;
+    line-height: 1.3;
+    flex-shrink: 0;
+}
+
+.st-chatu8-lite-reload-popup-body {
+    flex: 1;
+    min-width: 0;
+}
+
+.st-chatu8-lite-reload-popup-title {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: #ecfdf5;
+}
+
+.st-chatu8-lite-reload-popup.is-cancelled .st-chatu8-lite-reload-popup-title {
+    color: #fef3c7;
+}
+
+.st-chatu8-lite-reload-popup-desc {
+    margin-top: 3px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: rgba(243, 244, 248, 0.88);
+}
+
+.st-chatu8-lite-reload-popup-desc b {
+    font-size: 14px;
+    color: #6ee7b7;
+}
+
+.st-chatu8-lite-reload-popup-hint {
+    margin-top: 4px;
+    font-size: 11.5px;
+    color: rgba(167, 243, 208, 0.92);
+    font-weight: 600;
+}
+
+.st-chatu8-lite-reload-popup.is-cancelled .st-chatu8-lite-reload-popup-hint {
+    color: rgba(253, 230, 138, 0.88);
+}
+
+.st-chatu8-lite-reload-popup-bar {
+    height: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+
+.st-chatu8-lite-reload-popup-bar-fill {
+    height: 100%;
+    width: 100%;
+    background: linear-gradient(90deg, #34d399, #10b981);
+    transform-origin: left center;
+    animation-name: st-chatu8-reload-shrink;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+}
+
+.st-chatu8-lite-reload-popup.is-cancelled .st-chatu8-lite-reload-popup-bar-fill {
+    animation: none;
+    background: rgba(251, 191, 36, 0.65);
+    width: 100%;
+}
+
+@keyframes st-chatu8-reload-shrink {
+    from {
+        transform: scaleX(1);
+    }
+    to {
+        transform: scaleX(0);
+    }
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup {
+    background: linear-gradient(180deg, #fffdf8, #f7efde);
+    color: #2f231a;
+    border-color: #b85b46;
+    box-shadow: 0 14px 34px rgba(58, 42, 26, 0.24);
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup.is-cancelled {
+    border-color: #b7791f;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup-title {
+    color: #2f231a;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup-desc {
+    color: #5b4838;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup-desc b {
+    color: #963f2e;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup-hint {
+    color: #963f2e;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup.is-cancelled .st-chatu8-lite-reload-popup-hint {
+    color: #8f5b12;
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup-bar {
+    background: rgba(143, 61, 44, 0.14);
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup-bar-fill {
+    background: linear-gradient(90deg, #b85b46, #963f2e);
+}
+
+body.st-chatu8-theme-paper .st-chatu8-lite-reload-popup.is-cancelled .st-chatu8-lite-reload-popup-bar-fill {
+    background: rgba(183, 121, 31, 0.65);
+}

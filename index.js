@@ -31,15 +31,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.21';
+} from './core.js?v=1.4.22';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.21';
+} from './lite-hub.js?v=1.4.22';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.21';
+const PLUGIN_VERSION = '1.4.22';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -129,16 +129,44 @@ function getChatu8Settings() {
     return extension_settings[CHATU8_EXT_NAME] || null;
 }
 
-async function saveAllSettings(immediate = false) {
+async function saveAllSettings(immediate = false, { throwOnError = false } = {}) {
     if (immediate && typeof saveSettings === 'function') {
-        try {
-            await saveSettings();
-            return;
-        } catch {
-            // 回退防抖保存
+        if (!throwOnError) {
+            try {
+                await saveSettings();
+                return true;
+            } catch {
+                // 回退防抖保存
+            }
+        } else {
+            let confirmed = false;
+            const onUpdated = () => {
+                confirmed = true;
+            };
+            const canListen = Boolean(
+                eventSource
+                && event_types?.SETTINGS_UPDATED
+                && typeof eventSource.on === 'function'
+                && typeof eventSource.removeListener === 'function',
+            );
+            if (canListen) {
+                eventSource.on(event_types.SETTINGS_UPDATED, onUpdated);
+            }
+            try {
+                await saveSettings();
+            } finally {
+                if (canListen) {
+                    eventSource.removeListener(event_types.SETTINGS_UPDATED, onUpdated);
+                }
+            }
+            if (canListen && !confirmed) {
+                throw new Error('酒馆设置未能成功写入服务器（可能是配置包过大、网络中断、响应被拦截或服务器报错，请检查浏览器控制台）');
+            }
+            return true;
         }
     }
     saveSettingsDebounced();
+    return false;
 }
 
 const HIDDEN_NON_NAI_BACKEND_TABS = new Set([
