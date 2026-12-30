@@ -1546,7 +1546,12 @@ export function openOriginalChatu8Settings(targetTab = 'novelai') {
         toastr.warning('未找到原版智绘姬设置窗口，请确认 st-chatu8 已正常加载。', '智绘姬·NAI 极简前端');
         return;
     }
-    modalEl.style.display = 'flex';
+    // 与原版 st-chatu8 showSettingsPanel() 保持一致使用 grid（配合 place-items: center），避免 flex 破坏弹窗居中与高度约束导致侧栏滚动锁死
+    modalEl.style.display = 'grid';
+    const layoutEl = modalEl.querySelector('.st-chatu8-settings-layout');
+    const sidebarEl = modalEl.querySelector('.st-chatu8-sidebar');
+    if (layoutEl) layoutEl.scrollTop = 0;
+    if (sidebarEl) sidebarEl.scrollTop = 0;
     const navBtn = document.querySelector(`#st-chatu8-settings .st-chatu8-nav [data-tab="${targetTab}"]`);
     if (navBtn) {
         navBtn.click();
@@ -2275,7 +2280,7 @@ export async function deleteChatu8ConfigImageById(imageId, targetChatu8Settings)
 export async function exportDesensitizedBundle({
     getChatu8Settings,
     getParaSettings,
-    pluginVersion = '1.4.25',
+    pluginVersion = '1.4.26',
     scrubCustomUrls = false,
     stripHeavyMedia = false,
     previewImageMode = 'compressed', // 'compressed' | 'original' | 'none'
@@ -3132,7 +3137,7 @@ export async function fetchLlmModelsSmart({
 export function openChatu8LiteHub({
     initialTab = 'quickstart',
     triggerFileImport = false,
-    pluginVersion = '1.4.25',
+    pluginVersion = '1.4.26',
     getChatu8Settings,
     getParaSettings,
     saveAllSettings,

@@ -60,6 +60,10 @@
 
 ## 📝 更新日志
 
+- **`v1.4.26`**
+  - **修复从极简面板切换「原版高级后台」后左侧栏偶尔无法上下滑动/上下裁切的问题**：
+    - `openOriginalChatu8Settings()` 改用与原版 `showSettingsPanel()` 一致的 `display: grid`（原先误用 `flex` 会破坏 `place-items: center` 与弹窗高度约束），并在打开时重置外层容器意外偏移的 `scrollTop`。
+    - 仅在桌面端（`@media (min-width: 769px)`）为原版弹窗的 `.st-chatu8-settings-layout` / `.st-chatu8-sidebar` / `.st-chatu8-nav` / `.st-chatu8-content` 补齐 `min-height: 0`，确保左侧导航栏始终独立顺畅滚动（移动端布局零改动）。
 - **`v1.4.25`**
   - **深度加固 `rewriteLlmImageResponse()` 思考块与容器保护**：
     - 思考块配对正则改用反向引用 `\1` 严格匹配同名闭合标签（防止 `<Tag_think>` 被内部示例 `</think>` 提前截断）。

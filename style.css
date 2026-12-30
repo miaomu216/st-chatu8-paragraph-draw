@@ -31,6 +31,26 @@ body.st-chatu8-lite-nav-filter #ch-settings-modal .st-chatu8-nav [data-tab="bana
     display: none !important;
 }
 
+/* 修复桌面端原版智绘姬弹窗缺少 min-height: 0 导致侧栏偶尔无法上下滑动/顶部底部被裁切的问题 */
+@media (min-width: 769px) {
+    #st-chatu8-settings #ch-settings-modal .st-chatu8-settings-layout,
+    #st-chatu8-settings #ch-settings-modal .st-chatu8-sidebar,
+    #st-chatu8-settings #ch-settings-modal .st-chatu8-nav,
+    #st-chatu8-settings #ch-settings-modal .st-chatu8-content {
+        min-height: 0;
+    }
+
+    #st-chatu8-settings #ch-settings-modal .st-chatu8-sidebar {
+        overflow: hidden;
+    }
+
+    #st-chatu8-settings #ch-settings-modal .st-chatu8-nav {
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+    }
+}
+
 /* 确保极简面板打开期间，酒馆 toastr 提示和新建预设输入弹窗始终显示在最顶层 */
 body.st-chatu8-lite-open #toast-container {
     z-index: 2147483600 !important;
