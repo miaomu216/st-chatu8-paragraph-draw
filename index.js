@@ -31,15 +31,15 @@ import {
     rewriteLlmImageResponse,
     stripImageTagsFromMessage,
     stripMarkupForCompare,
-} from './core.js?v=1.4.22';
+} from './core.js?v=1.4.23';
 import {
     exportDesensitizedBundle,
     flushPendingImportedKeys,
     openChatu8LiteHub,
-} from './lite-hub.js?v=1.4.22';
+} from './lite-hub.js?v=1.4.23';
 
 const EXTENSION_NAME = 'st-chatu8-paragraph-draw';
-const PLUGIN_VERSION = '1.4.22';
+const PLUGIN_VERSION = '1.4.23';
 const CHATU8_EXT_NAME = 'st-chatu8';
 const EXTENSION_FOLDER = `scripts/extensions/third-party/${EXTENSION_NAME}`;
 const REPO_HOMEPAGE_URL = 'https://github.com/miaomu216/st-chatu8-paragraph-draw';
@@ -1169,22 +1169,26 @@ async function dispatchSyntheticTrigger(mesTextEl) {
     }
 }
 
+function messageContainsText(msg, needle) {
+    if (!msg || !needle) return false;
+    if (typeof msg.content === 'string') return msg.content.includes(needle);
+    if (Array.isArray(msg.content)) {
+        return msg.content.some((part) => part?.type === 'text' && String(part.text || '').includes(needle));
+    }
+    return false;
+}
+
 function injectDirectiveIntoPromptMessages(promptMessages, directive) {
     if (!Array.isArray(promptMessages) || promptMessages.length === 0 || !directive) return;
 
     const marker = directive.slice(0, Math.min(40, directive.length));
-    const alreadyPresent = promptMessages.some((m) => {
-        if (typeof m?.content === 'string') return m.content.includes(marker);
-        if (Array.isArray(m?.content)) {
-            return m.content.some((part) => part?.type === 'text' && String(part.text || '').includes(marker));
-        }
-        return false;
-    });
-    if (alreadyPresent) return;
+    if (promptMessages.some((m) => messageContainsText(m, marker))) return;
 
+    const TOOLCALL_GUIDE_MARKER = '【ToolCall引导】';
     let targetIdx = -1;
     for (let i = promptMessages.length - 1; i >= 0; i--) {
-        if (promptMessages[i]?.role === 'user') {
+        const m = promptMessages[i];
+        if (m?.role === 'user' && !messageContainsText(m, TOOLCALL_GUIDE_MARKER)) {
             targetIdx = i;
             break;
         }
@@ -1192,7 +1196,13 @@ function injectDirectiveIntoPromptMessages(promptMessages, directive) {
 
     const block = `\n\n${directive}`;
     if (targetIdx === -1) {
-        promptMessages.push({ role: 'user', content: directive });
+        // 若所有 user 消息均为 ToolCall 引导块（或不存在 user 消息），插在首个引导块之前避免破坏工具调用契约
+        const firstGuideIdx = promptMessages.findIndex((m) => messageContainsText(m, TOOLCALL_GUIDE_MARKER));
+        if (firstGuideIdx !== -1) {
+            promptMessages.splice(firstGuideIdx, 0, { role: 'user', content: directive });
+        } else {
+            promptMessages.push({ role: 'user', content: directive });
+        }
         return;
     }
 
