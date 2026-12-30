@@ -792,8 +792,42 @@ export function rewriteLlmImageResponse(
     if (!reply || typeof reply !== 'string') return reply;
     if (!hasImageBlockInResponse(reply)) return reply;
 
+    // 临时保护顶层思考块（如 <Tag_think>/<think>/<thinking> 等），防止思考过程里举例提到的
+    // `<images>` / `<image>` / `</Tag_think>` 干扰真实容器匹配（会导致单图筛选误选思考块并被原版 removeThinkingTags 整段切掉）
+    const THINK_PAIR_RE = /<(?:thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)\b[^>]*>[\s\S]*?<\/(?:thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)>/gi;
+    const THINK_CLOSE_RE = /<\/(?:thinking|think|motion_trajectory|video_asset_think|Tag_think|pipeline_trace|latent_analysis)>/gi;
+    const protectedThinks = [];
+    const thinkTokenPrefix = '@@CHATU8_PARA_PROTECT_THINK_';
+    let workingReply = reply.replace(THINK_PAIR_RE, (match) => {
+        const token = `${thinkTokenPrefix}${protectedThinks.length}@@`;
+        protectedThinks.push({ token, original: match });
+        return token;
+    });
+
+    // 兼容思考块正文内引用了 `</Tag_think>` 反引号示例导致的孤立闭合标签：
+    // 若残留的闭合思考标签之后仍存在真实 <image>...</image> 块，仅对最后一个孤立闭合标签之后的内容执行重写
+    let headPrefix = '';
+    const closeMatches = [...workingReply.matchAll(THINK_CLOSE_RE)];
+    if (closeMatches.length > 0) {
+        const lastClose = closeMatches[closeMatches.length - 1];
+        const splitPos = lastClose.index + lastClose[0].length;
+        const tailAfterClose = workingReply.slice(splitPos);
+        if (hasImageBlockInResponse(tailAfterClose)) {
+            headPrefix = workingReply.slice(0, splitPos);
+            workingReply = tailAfterClose;
+        }
+    }
+
+    const restoreProtectedThinks = (text) => {
+        let out = text;
+        for (const item of protectedThinks) {
+            out = out.replaceAll(item.token, () => item.original);
+        }
+        return out;
+    };
+
     const cleanFallbackAnchor = String(anchorLine || '').replace(/[\r\n]+/g, ' ').trim();
-    const isNewXml = /<prompts>|<title_styled>|<regex>/i.test(reply);
+    const isNewXml = /<prompts>|<title_styled>|<regex>/i.test(workingReply);
 
     const validGroups = Array.isArray(groups)
         ? groups.filter((g) => g && String(g.anchorLine || '').trim())
@@ -992,14 +1026,16 @@ export function rewriteLlmImageResponse(
         });
     };
 
-    const containerMatches = [...reply.matchAll(/<images\b[^>]*>([\s\S]*?)<\/images>/gi)];
+    const containerMatches = [...workingReply.matchAll(/<images\b[^>]*>([\s\S]*?)<\/images>/gi)];
     if (containerMatches.length > 0) {
         const last = containerMatches[containerMatches.length - 1];
         const startIdx = last.index;
         const endIdx = startIdx + last[0].length;
         const rewrittenInner = rewriteChunk(last[1]);
-        return `${reply.slice(0, startIdx)}<images>${rewrittenInner}</images>${reply.slice(endIdx)}`;
+        return restoreProtectedThinks(
+            `${headPrefix}${workingReply.slice(0, startIdx)}<images>${rewrittenInner}</images>${workingReply.slice(endIdx)}`,
+        );
     }
 
-    return rewriteChunk(reply);
+    return restoreProtectedThinks(`${headPrefix}${rewriteChunk(workingReply)}`);
 }
