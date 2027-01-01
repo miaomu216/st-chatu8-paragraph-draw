@@ -60,6 +60,10 @@
 
 ## 📝 更新日志
 
+- **`v1.4.27`**
+  - **重大修复：彻底修复老版本酒馆（SillyTavern `<= 1.12.14`，常见于手机 Termux/酒馆）一键导入配置包必报「酒馆设置未能成功写入服务器」而无法导入的 bug**：
+    - 原因为老版酒馆的 `saveSettings()` 内部采用未 `await` / 未 `return` 的 `jQuery.ajax('/api/settings/save')`，`v1.4.22` 在 `await saveSettings()` 返回瞬间即撤掉 `SETTINGS_UPDATED` 监听器，导致 0ms 假判失败。
+    - 现重构 `persistSettingsWithConfirmation()`，同时兼容新版酒馆（`>= 1.13` `await fetch`）、`TauriTavern`（显式布尔返回与冲突检测）与老版酒馆（追踪 `/api/settings/save` 的 `jQuery.ajax` 全生命周期直至真正上传完成或报错），并支持防抖延后保存场景与详细 HTTP 错误码提示。
 - **`v1.4.26`**
   - **修复从极简面板切换「原版高级后台」后左侧栏偶尔无法上下滑动/上下裁切的问题**：
     - `openOriginalChatu8Settings()` 改用与原版 `showSettingsPanel()` 一致的 `display: grid`（原先误用 `flex` 会破坏 `place-items: center` 与弹窗高度约束），并在打开时重置外层容器意外偏移的 `scrollTop`。

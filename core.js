@@ -1054,3 +1054,257 @@ export function rewriteLlmImageResponse(
 
     return ensureSafeResult(`${headPrefix}${rewriteChunk(workingReply)}`);
 }
+
+const SETTINGS_SAVE_URL_RE = /\/api\/settings\/save(?:[?#]|$)/i;
+let saveConfirmSeq = 0;
+
+/**
+ * 兼容 SillyTavern 全版本的设置持久化确认器：
+ * - 新版酒馆（>= 1.13 / TauriTavern）：`saveSettings()` 内部 `await fetch('/api/settings/save')` 并 `await eventSource.emit(SETTINGS_UPDATED)`；
+ *   TauriTavern 失败时还会显式返回 `false`。
+ * - 老版酒馆（<= 1.12.14，手机 Termux/酒馆常见）：`saveSettings()` 内部调用 `jQuery.ajax('/api/settings/save')` 但未 `await`/`return`，
+ *   导致 `await saveSettings()` 0ms 即返回而 POST 仍在后台上传。必须继续监听 `SETTINGS_UPDATED` 与该次 `jqXHR` 的完成/失败回调，
+ *   防止提前判死刑或提前 `location.reload()` 掐断上传。
+ */
+export async function persistSettingsWithConfirmation({
+    immediate = false,
+    throwOnError = false,
+    saveSettingsFn = null,
+    saveSettingsDebouncedFn = null,
+    eventSourceObj = null,
+    settingsUpdatedEvent = null,
+    jQueryFn = null,
+    docObj = null,
+    ajaxTimeoutMs = 45000,
+    nonThrowingAjaxTimeoutMs = 15000,
+    debouncedGraceMs = 4500,
+} = {}) {
+    if (!immediate || typeof saveSettingsFn !== 'function') {
+        if (typeof saveSettingsDebouncedFn === 'function') {
+            saveSettingsDebouncedFn();
+        }
+        return false;
+    }
+
+    const canListenEvent = Boolean(
+        eventSourceObj
+        && settingsUpdatedEvent
+        && typeof eventSourceObj.on === 'function'
+        && typeof eventSourceObj.removeListener === 'function',
+    );
+    const hasJqueryHook = Boolean(
+        typeof jQueryFn === 'function'
+        && docObj,
+    );
+
+    const ns = `.stChatu8ParaSave_${++saveConfirmSeq}`;
+    let settled = false;
+    let confirmed = false;
+    let ajaxStarted = false;
+    let ajaxInFlight = false;
+    let trackedJqXHR = null;
+    let ajaxErrorMessage = '';
+    let waitTimer = null;
+    let resolveWait = null;
+
+    const waitPromise = new Promise((resolve) => {
+        resolveWait = resolve;
+    });
+
+    const settle = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (waitTimer) {
+            clearTimeout(waitTimer);
+            waitTimer = null;
+        }
+        resolveWait?.(outcome);
+    };
+
+    const scheduleWaitTimeout = (ms) => {
+        if (settled) return;
+        if (waitTimer) {
+            clearTimeout(waitTimer);
+        }
+        waitTimer = setTimeout(() => {
+            settle({ ok: false, reason: 'timeout' });
+        }, Math.max(50, ms));
+    };
+
+    const matchesSaveUrl = (ajaxSettings) => {
+        const url = String(ajaxSettings?.url || '');
+        return SETTINGS_SAVE_URL_RE.test(url);
+    };
+
+    const isTrackedXhr = (jqXHR) => !trackedJqXHR || jqXHR === trackedJqXHR;
+
+    const onSettingsUpdated = () => {
+        // 若老版酒馆已捕获到本次发起的 jqXHR 且该请求尚未结束，说明此事件来自更早之前的旧保存请求，忽略之
+        if (
+            trackedJqXHR
+            && typeof trackedJqXHR.readyState === 'number'
+            && trackedJqXHR.readyState > 0
+            && trackedJqXHR.readyState < 4
+        ) {
+            return;
+        }
+        confirmed = true;
+        settle({ ok: true, reason: 'event' });
+    };
+
+    const onAjaxSend = (_event, jqXHR, ajaxSettings) => {
+        if (!matchesSaveUrl(ajaxSettings)) return;
+        if (!trackedJqXHR) {
+            trackedJqXHR = jqXHR;
+        }
+        ajaxStarted = true;
+        ajaxInFlight = true;
+        if (waitTimer && !settled) {
+            scheduleWaitTimeout(throwOnError ? ajaxTimeoutMs : nonThrowingAjaxTimeoutMs);
+        }
+    };
+
+    const onAjaxSuccess = (_event, jqXHR, ajaxSettings) => {
+        if (!matchesSaveUrl(ajaxSettings) || !isTrackedXhr(jqXHR)) return;
+        ajaxInFlight = false;
+        confirmed = true;
+        settle({ ok: true, reason: 'ajaxSuccess' });
+    };
+
+    const onAjaxError = (_event, jqXHR, ajaxSettings, thrownError) => {
+        if (!matchesSaveUrl(ajaxSettings) || !isTrackedXhr(jqXHR)) return;
+        ajaxInFlight = false;
+        const status = jqXHR?.status;
+        const statusText = String(thrownError || jqXHR?.statusText || '').trim();
+        ajaxErrorMessage = status
+            ? `HTTP ${status}${statusText ? ` ${statusText}` : ''}`
+            : (statusText || '网络请求失败');
+        settle({ ok: false, reason: 'ajaxError', detail: ajaxErrorMessage });
+    };
+
+    const onAjaxComplete = (_event, jqXHR, ajaxSettings) => {
+        if (!matchesSaveUrl(ajaxSettings) || !isTrackedXhr(jqXHR)) return;
+        ajaxInFlight = false;
+    };
+
+    let jqDoc = null;
+    if (canListenEvent) {
+        eventSourceObj.on(settingsUpdatedEvent, onSettingsUpdated);
+    }
+    if (hasJqueryHook) {
+        try {
+            const wrapped = jQueryFn(docObj);
+            if (wrapped && typeof wrapped.on === 'function' && typeof wrapped.off === 'function') {
+                jqDoc = wrapped;
+                jqDoc.on(`ajaxSend${ns}`, onAjaxSend);
+                jqDoc.on(`ajaxSuccess${ns}`, onAjaxSuccess);
+                jqDoc.on(`ajaxError${ns}`, onAjaxError);
+                jqDoc.on(`ajaxComplete${ns}`, onAjaxComplete);
+            }
+        } catch {
+            jqDoc = null;
+        }
+    }
+
+    const cleanup = () => {
+        if (waitTimer) {
+            clearTimeout(waitTimer);
+            waitTimer = null;
+        }
+        if (canListenEvent) {
+            try {
+                eventSourceObj.removeListener(settingsUpdatedEvent, onSettingsUpdated);
+            } catch {
+                // ignore
+            }
+        }
+        if (jqDoc) {
+            try {
+                jqDoc.off(ns);
+            } catch {
+                // ignore
+            }
+            jqDoc = null;
+        }
+    };
+
+    try {
+        let saveRet;
+        try {
+            saveRet = await saveSettingsFn();
+        } catch (err) {
+            if (throwOnError) {
+                throw err;
+            }
+            if (typeof saveSettingsDebouncedFn === 'function') {
+                saveSettingsDebouncedFn();
+            }
+            return false;
+        }
+
+        // TauriTavern 在写入失败（含 409 冲突）时会显式返回 false
+        if (saveRet === false) {
+            if (throwOnError) {
+                throw new Error('酒馆设置未能成功写入服务器（酒馆返回保存失败，可能是并发冲突或配置无法写入，请刷新页面后重试）');
+            }
+            if (typeof saveSettingsDebouncedFn === 'function') {
+                saveSettingsDebouncedFn();
+            }
+            return false;
+        }
+
+        if (confirmed) {
+            return true;
+        }
+
+        if (ajaxErrorMessage) {
+            if (throwOnError) {
+                throw new Error(`酒馆设置未能成功写入服务器（${ajaxErrorMessage}）`);
+            }
+            return false;
+        }
+
+        if (ajaxInFlight || (ajaxStarted && !settled)) {
+            // 老版酒馆（<= 1.12.14）jQuery.ajax 仍在后台上传，真正等待它完成或报错
+            scheduleWaitTimeout(throwOnError ? ajaxTimeoutMs : nonThrowingAjaxTimeoutMs);
+            const outcome = await waitPromise;
+            if (outcome?.ok || confirmed) {
+                return true;
+            }
+            if (throwOnError) {
+                const detail = outcome?.detail || ajaxErrorMessage;
+                if (detail) {
+                    throw new Error(`酒馆设置未能成功写入服务器（${detail}）`);
+                }
+                throw new Error('酒馆保存超时（手机端或配置包较大时上传耗时较长，请检查酒馆后台日志后重试）');
+            }
+            return false;
+        }
+
+        if (!throwOnError) {
+            return true;
+        }
+
+        if (!canListenEvent) {
+            return true;
+        }
+
+        // 走到这里可能是：
+        // 1) 新版酒馆触发了 !settingsReady / TempResponseLength 延后防抖保存（saveSettingsDebounced 约 1s 后触发）
+        // 2) 非标准分支未 await fetch/ajax
+        // 3) 新版酒馆 fetch 确实失败并被内部 catch 吞掉
+        // 留出短暂缓冲窗口；若期间启动了 jQuery.ajax 会由 onAjaxSend 自动延长至 ajaxTimeoutMs
+        scheduleWaitTimeout(debouncedGraceMs);
+        const graceOutcome = await waitPromise;
+        if (graceOutcome?.ok || confirmed) {
+            return true;
+        }
+        const detail = graceOutcome?.detail || ajaxErrorMessage;
+        if (detail) {
+            throw new Error(`酒馆设置未能成功写入服务器（${detail}）`);
+        }
+        throw new Error('酒馆设置未能成功写入服务器（可能是配置包过大、网络中断、响应被拦截或服务器报错，请检查浏览器控制台）');
+    } finally {
+        cleanup();
+    }
+}
